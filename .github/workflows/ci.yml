@@ -116,10 +116,7 @@ jobs:
         with:
           body_path: ${{ runner.temp }}/changelog.md
           working_directory: module/build/outputs/release
-          files: |
-            ${{ steps.prepareArtifact.outputs.releaseName }}.zip
-            ${{ steps.prepareArtifact.outputs.releaseName }}.compat.json
-            ${{ steps.prepareArtifact.outputs.releaseName }}.symbols.zip
+          files: ${{ steps.prepareArtifact.outputs.releaseName }}.zip
           fail_on_unmatched_files: true
           make_latest: true
         env:
