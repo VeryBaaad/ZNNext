@@ -23,6 +23,7 @@
 
 #include "config/debugdata.h"
 #include "config/hooks.h"
+#include "hook/engine.h"
 #include "hyos/runtime.h"
 #include "log.h"
 #include "module/loader.h"
@@ -43,14 +44,23 @@ extern "C" __attribute__((visibility("default"))) void znn_loader_init(
     LOGI("loader initialized in pid %d (%s)", getpid(),
          znn::process::exePath().c_str());
 
-    znn::config::resolveHookEngines(plan.inline_engine, plan.plt_engine);
+    znn::module::ensureCoreAtforkRegistered();
+    znn::config::resolveHookEngines(plan);
     znn::config::resolveDebugDataBackend(plan.debugdata);
 
-    if (znn::process::exeName() == "hyos_spawner") znn::hyos::setActive(true);
+    const std::string exe_name = znn::process::exeName();
+    if (exe_name == "hyos_spawner") znn::hyos::setActive(true);
+    if (!plan.modules.empty()) {
+      (void)znn::hook::acquirePltBackend();
+      (void)znn::hook::acquireInlineBackend();
+    } else {
+      znn::hook::releaseUnusedStagedFds();
+    }
 
     znn::module::loadAll(plan);
 #if defined(__cpp_exceptions)
   } catch (...) {
+    znn::hook::releaseUnusedStagedFds();
     LOGE("loader: initialization failed with an exception");
   }
 #endif

@@ -44,7 +44,6 @@ export const ENGINE_LABELS: Record<string, string> = {
   srxhook: "srx_hook",
   urhook: "UrHook",
   baaadhook: "BaaadHook",
-  disable: t(`config.disable`),
 };
 
 export interface HookRow {
@@ -99,6 +98,7 @@ export function hookOptionLabel(kind: HookKind, id: string): string {
   if (kind === "debugdata") return t(`config.debugdata.${id}`);
   if (kind === "disable-zn") return t(`config.disableZn.${id}`);
   if (kind === "hot-update") return t(`config.hotUpdate.${id}`);
+  if (id === "disable") return t("config.disable");
   return ENGINE_LABELS[id] ?? id;
 }
 

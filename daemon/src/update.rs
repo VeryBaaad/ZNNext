@@ -40,7 +40,7 @@ pub struct PendingUpdate {
     pub installed_version: String,
 }
 
-fn pending_dir() -> Option<PathBuf> {
+pub(crate) fn pending_dir() -> Option<PathBuf> {
     let dir = Path::new(paths::MODULES_UPDATE_DIR).join(MODULE_ID);
     if !dir.is_dir() || !raw_fs::access(&dir, raw_fs::F_OK) {
         return None;
@@ -51,10 +51,6 @@ fn pending_dir() -> Option<PathBuf> {
         return None;
     }
     Some(dir)
-}
-
-pub fn executable(pending: &PendingUpdate) -> PathBuf {
-    pending.dir.join(DAEMON_FILE)
 }
 
 fn installed_version() -> String {
@@ -78,11 +74,11 @@ pub fn pending() -> Option<PendingUpdate> {
     })
 }
 
-pub fn running_from(dir: &Path) -> bool {
+pub fn running_from_file(staged: &std::fs::File) -> bool {
     let Ok(current) = std::fs::metadata("/proc/self/exe") else {
         return false;
     };
-    let Ok(staged) = std::fs::metadata(dir.join(DAEMON_FILE)) else {
+    let Ok(staged) = staged.metadata() else {
         return false;
     };
     current.dev() == staged.dev() && current.ino() == staged.ino()
@@ -108,7 +104,7 @@ pub fn log_status() {
     match pending() {
         Some(pending) => logi!(
             "hot update: {} holds version \"{}\" (installed \"{}\")",
-            dir.display(),
+            pending.dir.display(),
             pending.version,
             pending.installed_version
         ),

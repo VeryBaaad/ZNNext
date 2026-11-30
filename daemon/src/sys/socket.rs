@@ -20,38 +20,85 @@
  */
 
 use std::io;
-use std::io::IoSliceMut;
+use std::mem::{self, MaybeUninit};
 use std::os::fd::RawFd;
-
-use nix::cmsg_space;
-use nix::sys::socket::{self, ControlMessageOwned, MsgFlags, UnixAddr};
+use std::ptr;
 
 use super::fs;
 
-pub fn recv_with_fd(socket: RawFd, payload: &mut [u8]) -> io::Result<(usize, Option<RawFd>)> {
-    let mut payload = [IoSliceMut::new(payload)];
-    let mut control = cmsg_space!([RawFd; 1]);
-    let message = loop {
-        match socket::recvmsg::<UnixAddr>(
-            socket,
-            &mut payload,
-            Some(&mut control),
-            MsgFlags::MSG_CMSG_CLOEXEC,
-        ) {
-            Ok(message) => break message,
-            Err(nix::errno::Errno::EINTR) => continue,
-            Err(error) => return Err(io::Error::from(error)),
-        }
-    };
+#[repr(C)]
+struct AlignedControlBuf {
+    _align: [libc::cmsghdr; 0],
+    bytes: [MaybeUninit<u8>; 64],
+}
 
-    let mut descriptors = Vec::new();
-    for control in message.cmsgs().map_err(io::Error::from)? {
-        if let ControlMessageOwned::ScmRights(received) = control {
-            descriptors.extend(received);
+fn ensure_cloexec(fd: RawFd) {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags >= 0 && (flags & libc::FD_CLOEXEC) == 0 {
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
         }
     }
-    if message.flags.contains(MsgFlags::MSG_CTRUNC) {
-        for fd in descriptors.drain(..) {
+}
+
+pub fn recv_with_fd(socket: RawFd, payload: &mut [u8]) -> io::Result<(usize, Option<RawFd>)> {
+    let mut iov = libc::iovec {
+        iov_base: payload.as_mut_ptr().cast::<libc::c_void>(),
+        iov_len: payload.len(),
+    };
+    let space = unsafe { libc::CMSG_SPACE(mem::size_of::<RawFd>() as libc::c_uint) } as usize;
+    let mut control = AlignedControlBuf {
+        _align: [],
+        bytes: [MaybeUninit::zeroed(); 64],
+    };
+    let control_len = space.min(control.bytes.len());
+
+    let (read_bytes, flags, received_fds) = loop {
+        let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+        msg.msg_iov = &raw mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.bytes.as_mut_ptr().cast::<libc::c_void>();
+        msg.msg_controllen = control_len;
+
+        let rc = unsafe { libc::recvmsg(socket, &raw mut msg, libc::MSG_CMSG_CLOEXEC) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+
+        let mut fds = Vec::new();
+        let min_len = unsafe { libc::CMSG_LEN(mem::size_of::<RawFd>() as libc::c_uint) } as usize;
+        let base_len = unsafe { libc::CMSG_LEN(0) } as usize;
+        let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&raw const msg) };
+        while !cmsg.is_null() {
+            let hdr = unsafe { &*cmsg };
+            let cmsg_len = hdr.cmsg_len;
+            if hdr.cmsg_level == libc::SOL_SOCKET
+                && hdr.cmsg_type == libc::SCM_RIGHTS
+                && cmsg_len >= min_len
+            {
+                let count = (cmsg_len - base_len) / mem::size_of::<RawFd>();
+                let data = unsafe { libc::CMSG_DATA(cmsg) }.cast::<u8>();
+                for idx in 0..count {
+                    let fd = unsafe {
+                        ptr::read_unaligned(data.add(idx * mem::size_of::<RawFd>()).cast::<RawFd>())
+                    };
+                    if fd >= 0 {
+                        fds.push(fd);
+                    }
+                }
+            }
+            cmsg = unsafe { libc::CMSG_NXTHDR(&raw const msg, cmsg) };
+        }
+
+        break (rc as usize, msg.msg_flags, fds);
+    };
+
+    if (flags & libc::MSG_CTRUNC) != 0 {
+        for fd in received_fds {
             fs::close(fd);
         }
         return Err(io::Error::new(
@@ -60,9 +107,48 @@ pub fn recv_with_fd(socket: RawFd, payload: &mut [u8]) -> io::Result<(usize, Opt
         ));
     }
 
-    let descriptor = descriptors.first().copied();
-    for &fd in descriptors.iter().skip(1) {
-        fs::close(fd);
+    if read_bytes == 0 {
+        for fd in received_fds {
+            fs::close(fd);
+        }
+        return Ok((0, None));
     }
-    Ok((message.bytes, descriptor))
+
+    let mut iter = received_fds.into_iter();
+    let first = iter.next();
+    if let Some(fd) = first {
+        ensure_cloexec(fd);
+    }
+    for extra in iter {
+        fs::close(extra);
+    }
+    Ok((read_bytes, first))
+}
+
+pub fn peer_credentials(socket: RawFd) -> io::Result<(super::Pid, u32)> {
+    let mut cred: libc::ucred = unsafe { mem::zeroed() };
+    let mut len = mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            socket,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast::<libc::c_void>(),
+            &raw mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (len as usize) < mem::size_of::<libc::ucred>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "short SO_PEERCRED payload",
+        ));
+    }
+    Ok((cred.pid, cred.uid))
+}
+
+pub fn peer_pid(socket: RawFd) -> io::Result<super::Pid> {
+    peer_credentials(socket).map(|(pid, _)| pid)
 }

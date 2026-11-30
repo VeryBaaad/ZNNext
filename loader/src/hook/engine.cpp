@@ -22,243 +22,277 @@
 #include "hook/engine.h"
 
 #include <string.h>
-#include <unistd.h>
 
-#include "hook/backend.h"
-#include "log.h"
+#include "hook/plugin_loader.h"
 
 namespace znn::hook {
 namespace {
 
-InlineEngine g_inline_engine = defaultInlineEngine();
-PltEngine g_plt_engine = defaultPltEngine();
+template <typename Engine>
+struct EngineDescriptor {
+  Engine engine;
+  const char* name;
+  bool supported;
+};
+
+constexpr EngineDescriptor<InlineEngine> kInlineEngines[] = {
+    {InlineEngine::kDobby, "dobby",
+#ifdef ZNN_HAS_INLINE_DOBBY
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kShadowHook, "shadowhook",
+#ifdef ZNN_HAS_INLINE_SHADOWHOOK
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kSandHook, "sandhook",
+#ifdef ZNN_HAS_INLINE_SANDHOOK
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kAnd64InlineHook, "and64inlinehook",
+#ifdef ZNN_HAS_INLINE_AND64INLINEHOOK
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kFridaGum, "frida-gum",
+#ifdef ZNN_HAS_INLINE_FRIDA_GUM
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kRv64Hook, "rv64hook",
+#ifdef ZNN_HAS_INLINE_RV64HOOK
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kHookZz, "hookzz",
+#ifdef ZNN_HAS_INLINE_HOOKZZ
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kUrHook, "urhook",
+#ifdef ZNN_HAS_INLINE_URHOOK
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kWhale, "whale",
+#ifdef ZNN_HAS_INLINE_WHALE
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kBaaadHook, "baaadhook",
+#ifdef ZNN_HAS_INLINE_BAAADHOOK
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kYukiIhook, "yukiihook",
+#ifdef ZNN_HAS_INLINE_YUKIIHOOK
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kSrxInlineHook, "srxinlinehook",
+#ifdef ZNN_HAS_INLINE_SRXINLINEHOOK
+     true
+#else
+     false
+#endif
+    },
+    {InlineEngine::kDisable, "disable", true},
+};
+
+constexpr EngineDescriptor<PltEngine> kPltEngines[] = {
+    {PltEngine::kLsplt, "lsplt",
+#ifdef ZNN_HAS_PLT_LSPLT
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kByteHook, "bytehook",
+#ifdef ZNN_HAS_PLT_BYTEHOOK
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kXHook, "xhook",
+#ifdef ZNN_HAS_PLT_XHOOK
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kPlti, "plti",
+#ifdef ZNN_HAS_PLT_PLTI
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kPltHook, "plthook",
+#ifdef ZNN_HAS_PLT_PLTHOOK
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kUrHook, "urhook",
+#ifdef ZNN_HAS_PLT_URHOOK
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kBaaadHook, "baaadhook",
+#ifdef ZNN_HAS_PLT_BAAADHOOK
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kYukiPlt, "yukiplt",
+#ifdef ZNN_HAS_PLT_YUKIPLT
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kProfilo, "profilo",
+#ifdef ZNN_HAS_PLT_PROFILO
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kSrxHook, "srxhook",
+#ifdef ZNN_HAS_PLT_SRXHOOK
+     true
+#else
+     false
+#endif
+    },
+    {PltEngine::kDisable, "disable", true},
+};
+
+struct InlineTraits {
+  using Engine = InlineEngine;
+  using Vtable = backend::InlineBackendVtable;
+  using QueryFn = backend::InlineBackendQueryFn;
+  static constexpr Engine kDisable = InlineEngine::kDisable;
+
+  static Engine defaultEngine() { return defaultInlineEngine(); }
+  static bool isSupported(Engine e) { return inlineEngineSupported(e); }
+  static const char* engineName(Engine e) { return inlineEngineName(e); }
+  static const char* kindName() { return "inline"; }
+  static const char* kindLabel() { return "inline"; }
+  static const char* sonamePrefix() { return "libzn_inline_"; }
+  static const char* querySymbol() {
+    return backend::kInlineBackendQuerySymbol;
+  }
+};
+
+struct PltTraits {
+  using Engine = PltEngine;
+  using Vtable = backend::PltBackendVtable;
+  using QueryFn = backend::PltBackendQueryFn;
+  static constexpr Engine kDisable = PltEngine::kDisable;
+
+  static Engine defaultEngine() { return defaultPltEngine(); }
+  static bool isSupported(Engine e) { return pltEngineSupported(e); }
+  static const char* engineName(Engine e) { return pltEngineName(e); }
+  static const char* kindName() { return "plt"; }
+  static const char* kindLabel() { return "PLT"; }
+  static const char* sonamePrefix() { return "libzn_plt_"; }
+  static const char* querySymbol() { return backend::kPltBackendQuerySymbol; }
+};
+
+using InlineSlot = detail::BackendSlot<InlineTraits>;
+using PltSlot = detail::BackendSlot<PltTraits>;
+
+InlineSlot& inlineSlot() {
+  static auto* slot = new InlineSlot();
+  return *slot;
+}
+
+PltSlot& pltSlot() {
+  static auto* slot = new PltSlot();
+  return *slot;
+}
+
+thread_local bool t_acquiring_inline = false;
+thread_local bool t_acquiring_plt = false;
 
 }  // namespace
 
 const char* inlineEngineName(InlineEngine e) {
-  switch (e) {
-    case InlineEngine::kDobby:
-      return "dobby";
-    case InlineEngine::kShadowHook:
-      return "shadowhook";
-    case InlineEngine::kSandHook:
-      return "sandhook";
-    case InlineEngine::kAnd64InlineHook:
-      return "and64inlinehook";
-    case InlineEngine::kFridaGum:
-      return "frida-gum";
-    case InlineEngine::kRv64Hook:
-      return "rv64hook";
-    case InlineEngine::kHookZz:
-      return "hookzz";
-    case InlineEngine::kUrHook:
-      return "urhook";
-    case InlineEngine::kWhale:
-      return "whale";
-    case InlineEngine::kBaaadHook:
-      return "baaadhook";
-    case InlineEngine::kYukiIhook:
-      return "yukiihook";
-    case InlineEngine::kSrxInlineHook:
-      return "srxinlinehook";
-    case InlineEngine::kDisable:
-      return "disable";
+  for (const auto& entry : kInlineEngines) {
+    if (entry.engine == e) return entry.name;
   }
   return "unknown";
 }
 
 const char* pltEngineName(PltEngine e) {
-  switch (e) {
-    case PltEngine::kLsplt:
-      return "lsplt";
-    case PltEngine::kByteHook:
-      return "bytehook";
-    case PltEngine::kXHook:
-      return "xhook";
-    case PltEngine::kPlti:
-      return "plti";
-    case PltEngine::kPltHook:
-      return "plthook";
-    case PltEngine::kUrHook:
-      return "urhook";
-    case PltEngine::kBaaadHook:
-      return "baaadhook";
-    case PltEngine::kYukiPlt:
-      return "yukiplt";
-    case PltEngine::kProfilo:
-      return "profilo";
-    case PltEngine::kSrxHook:
-      return "srxhook";
-    case PltEngine::kDisable:
-      return "disable";
+  for (const auto& entry : kPltEngines) {
+    if (entry.engine == e) return entry.name;
   }
   return "unknown";
 }
 
 bool inlineEngineSupported(InlineEngine e) {
-  switch (e) {
-    case InlineEngine::kDobby:
-#ifdef ZNN_HAS_DOBBY
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kShadowHook:
-#ifdef ZNN_HAS_SHADOWHOOK
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kSandHook:
-#ifdef ZNN_HAS_SANDHOOK
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kAnd64InlineHook:
-#ifdef ZNN_HAS_AND64INLINEHOOK
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kFridaGum:
-#ifdef ZNN_HAS_FRIDA_GUM
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kRv64Hook:
-#ifdef ZNN_HAS_RV64HOOK
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kHookZz:
-#ifdef ZNN_HAS_HOOKZZ
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kUrHook:
-#ifdef ZNN_HAS_URHOOK
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kWhale:
-#ifdef ZNN_HAS_WHALE
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kBaaadHook:
-#ifdef ZNN_HAS_BAAADHOOK
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kYukiIhook:
-#ifdef ZNN_HAS_YUKIIHOOK
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kSrxInlineHook:
-#ifdef ZNN_HAS_SRXINLINEHOOK
-      return true;
-#else
-      return false;
-#endif
-    case InlineEngine::kDisable:
-      return true;
+  for (const auto& entry : kInlineEngines) {
+    if (entry.engine == e) return entry.supported;
   }
   return false;
 }
 
 bool pltEngineSupported(PltEngine e) {
-  switch (e) {
-    case PltEngine::kLsplt:
-#ifdef ZNN_HAS_LSPLT
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kByteHook:
-#ifdef ZNN_HAS_BYTEHOOK
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kXHook:
-#ifdef ZNN_HAS_XHOOK
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kPlti:
-#ifdef ZNN_HAS_PLTI
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kPltHook:
-#ifdef ZNN_HAS_PLTHOOK
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kUrHook:
-#ifdef ZNN_HAS_URHOOK
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kBaaadHook:
-#ifdef ZNN_HAS_BAAADHOOK
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kYukiPlt:
-#ifdef ZNN_HAS_YUKIPLT
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kProfilo:
-#ifdef ZNN_HAS_PROFILO
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kSrxHook:
-#ifdef ZNN_HAS_SRXHOOK
-      return true;
-#else
-      return false;
-#endif
-    case PltEngine::kDisable:
-      return true;
+  for (const auto& entry : kPltEngines) {
+    if (entry.engine == e) return entry.supported;
   }
   return false;
 }
 
 InlineEngine defaultInlineEngine() {
-#ifdef ZNN_HAS_RV64HOOK
+#ifdef ZNN_HAS_INLINE_RV64HOOK
   return InlineEngine::kRv64Hook;
-#elif defined(ZNN_HAS_DOBBY)
+#elif defined(ZNN_HAS_INLINE_DOBBY)
   return InlineEngine::kDobby;
-#elif defined(ZNN_HAS_FRIDA_GUM)
+#elif defined(ZNN_HAS_INLINE_FRIDA_GUM)
   return InlineEngine::kFridaGum;
+#elif defined(ZNN_HAS_INLINE_SANDHOOK)
+  return InlineEngine::kSandHook;
 #else
   return InlineEngine::kDisable;
 #endif
 }
 
 PltEngine defaultPltEngine() {
-#ifdef ZNN_HAS_LSPLT
+#ifdef ZNN_HAS_PLT_LSPLT
   return PltEngine::kLsplt;
-#elif defined(ZNN_HAS_XHOOK)
+#elif defined(ZNN_HAS_PLT_XHOOK)
   return PltEngine::kXHook;
 #else
   return PltEngine::kDisable;
@@ -266,139 +300,72 @@ PltEngine defaultPltEngine() {
 }
 
 bool parseInlineEngine(const char* name, InlineEngine* out) {
-  if (!name) return false;
-  InlineEngine e;
-  if (strcmp(name, "dobby") == 0) {
-    e = InlineEngine::kDobby;
-  } else if (strcmp(name, "shadowhook") == 0) {
-    e = InlineEngine::kShadowHook;
-  } else if (strcmp(name, "sandhook") == 0) {
-    e = InlineEngine::kSandHook;
-  } else if (strcmp(name, "and64inlinehook") == 0) {
-    e = InlineEngine::kAnd64InlineHook;
-  } else if (strcmp(name, "frida-gum") == 0) {
-    e = InlineEngine::kFridaGum;
-  } else if (strcmp(name, "rv64hook") == 0) {
-    e = InlineEngine::kRv64Hook;
-  } else if (strcmp(name, "hookzz") == 0) {
-    e = InlineEngine::kHookZz;
-  } else if (strcmp(name, "urhook") == 0) {
-    e = InlineEngine::kUrHook;
-  } else if (strcmp(name, "whale") == 0) {
-    e = InlineEngine::kWhale;
-  } else if (strcmp(name, "baaadhook") == 0) {
-    e = InlineEngine::kBaaadHook;
-  } else if (strcmp(name, "yukiihook") == 0) {
-    e = InlineEngine::kYukiIhook;
-  } else if (strcmp(name, "srxinlinehook") == 0) {
-    e = InlineEngine::kSrxInlineHook;
-  } else if (strcmp(name, "disable") == 0) {
-    e = InlineEngine::kDisable;
-  } else {
-    return false;
+  if (!name || !out) return false;
+  for (const auto& entry : kInlineEngines) {
+    if (strcmp(name, entry.name) == 0) {
+      if (!entry.supported) return false;
+      *out = entry.engine;
+      return true;
+    }
   }
-  if (!inlineEngineSupported(e)) return false;
-  *out = e;
-  return true;
+  return false;
 }
 
 bool parsePltEngine(const char* name, PltEngine* out) {
-  if (!name) return false;
-  PltEngine e;
-  if (strcmp(name, "lsplt") == 0) {
-    e = PltEngine::kLsplt;
-  } else if (strcmp(name, "bytehook") == 0) {
-    e = PltEngine::kByteHook;
-  } else if (strcmp(name, "xhook") == 0) {
-    e = PltEngine::kXHook;
-  } else if (strcmp(name, "plti") == 0) {
-    e = PltEngine::kPlti;
-  } else if (strcmp(name, "plthook") == 0) {
-    e = PltEngine::kPltHook;
-  } else if (strcmp(name, "urhook") == 0) {
-    e = PltEngine::kUrHook;
-  } else if (strcmp(name, "baaadhook") == 0) {
-    e = PltEngine::kBaaadHook;
-  } else if (strcmp(name, "yukiplt") == 0) {
-    e = PltEngine::kYukiPlt;
-  } else if (strcmp(name, "profilo") == 0) {
-    e = PltEngine::kProfilo;
-  } else if (strcmp(name, "srxhook") == 0) {
-    e = PltEngine::kSrxHook;
-  } else if (strcmp(name, "disable") == 0) {
-    e = PltEngine::kDisable;
-  } else {
-    return false;
+  if (!name || !out) return false;
+  for (const auto& entry : kPltEngines) {
+    if (strcmp(name, entry.name) == 0) {
+      if (!entry.supported) return false;
+      *out = entry.engine;
+      return true;
+    }
   }
-  if (!pltEngineSupported(e)) return false;
-  *out = e;
-  return true;
+  return false;
 }
 
-InlineEngine inlineEngine() { return g_inline_engine; }
+InlineEngine inlineEngine() { return inlineSlot().currentEngine(); }
 
-PltEngine pltEngine() { return g_plt_engine; }
+PltEngine pltEngine() { return pltSlot().currentEngine(); }
 
-void setInlineEngine(InlineEngine e) {
-  if (inlineEngineSupported(e)) g_inline_engine = e;
+void configureHookEngines(InlineEngine inline_engine, int inline_fd,
+                          InlineEngine inline_fallback, int inline_fallback_fd,
+                          PltEngine plt_engine, int plt_fd,
+                          PltEngine plt_fallback, int plt_fallback_fd) {
+  inlineSlot().configure(inline_engine, inline_fd, inline_fallback,
+                         inline_fallback_fd);
+  pltSlot().configure(plt_engine, plt_fd, plt_fallback, plt_fallback_fd);
 }
 
-void setPltEngine(PltEngine e) {
-  if (pltEngineSupported(e)) g_plt_engine = e;
+void releaseUnusedStagedFds() {
+  inlineSlot().releaseUnusedStagedFds();
+  pltSlot().releaseUnusedStagedFds();
 }
 
-void ensureInlineEngineReady() {
-  bool ready = true;
-  switch (g_inline_engine) {
-    case InlineEngine::kShadowHook:
-      ready = backend::shadowhookInit();
-      break;
-    case InlineEngine::kSandHook:
-      ready = backend::sandhookInit();
-      break;
-    case InlineEngine::kAnd64InlineHook:
-      ready = backend::and64inlinehookInit();
-      break;
-    case InlineEngine::kFridaGum:
-      ready = backend::fridaGumInit();
-      break;
-    case InlineEngine::kSrxInlineHook:
-      ready = backend::srxinlinehookInit();
-      break;
-    default:
-      return;
-  }
-  if (ready) return;
-
-  const InlineEngine fallback = defaultInlineEngine();
-  LOGE("hook engines: selected %s inline=%s; %s unavailable in pid %d",
-       ZNN_ANDROID_ABI, inlineEngineName(fallback),
-       inlineEngineName(g_inline_engine), getpid());
-  g_inline_engine = fallback;
+void engineAtforkPrepare() {
+  inlineSlot().atforkPrepare();
+  pltSlot().atforkPrepare();
 }
 
-void ensurePltEngineReady() {
-  bool ready = true;
-  switch (g_plt_engine) {
-    case PltEngine::kByteHook:
-      ready = backend::bytehookInit();
-      break;
-    case PltEngine::kProfilo:
-      ready = backend::profiloInit();
-      break;
-    case PltEngine::kSrxHook:
-      ready = backend::srxhookInit();
-      break;
-    default:
-      return;
-  }
-  if (ready) return;
+void engineAtforkParent() {
+  pltSlot().atforkParent();
+  inlineSlot().atforkParent();
+}
 
-  const PltEngine fallback = defaultPltEngine();
-  LOGE("hook engines: selected %s plt=%s; %s unavailable in pid %d",
-       ZNN_ANDROID_ABI, pltEngineName(fallback), pltEngineName(g_plt_engine),
-       getpid());
-  g_plt_engine = fallback;
+void engineAtforkChild() {
+  pltSlot().atforkChild();
+  inlineSlot().atforkChild();
+}
+
+const backend::InlineBackendVtable* acquireInlineBackend() {
+  return inlineSlot().acquire(t_acquiring_inline);
+}
+
+const backend::InlineBackendVtable* activeInlineBackend() {
+  return inlineSlot().activeVtable();
+}
+
+const backend::PltBackendVtable* acquirePltBackend() {
+  return pltSlot().acquire(t_acquiring_plt);
 }
 
 }  // namespace znn::hook

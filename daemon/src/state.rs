@@ -19,8 +19,11 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::fs;
+use std::io::Read as _;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -283,11 +286,10 @@ impl Daemon {
     }
 
     fn base_prop_description(&self) -> String {
-        let mut path = self.module_dir.join("module.prop.orig");
-        if !raw_fs::access(&path, raw_fs::R_OK) {
-            path = self.module_dir.join("module.prop");
-        }
-        let Ok(contents) = fs::read_to_string(&path) else {
+        let Ok(root_fd) = raw_fs::open_dir_nofollow(&self.module_dir) else {
+            return String::new();
+        };
+        let Some(contents) = read_prop_contents_in_dir(root_fd.as_fd(), true) else {
             return String::new();
         };
         for line in contents.lines() {
@@ -300,27 +302,58 @@ impl Daemon {
     }
 
     fn write_prop_file(&self, text: &str) -> bool {
-        let path = self.module_dir.join("module.prop");
-        let Ok(contents) = fs::read_to_string(&path) else {
-            return false;
-        };
-
-        let mut out = String::with_capacity(contents.len() + text.len());
-        let mut replaced = false;
-        for line in contents.lines() {
-            let mut line = line.trim_end_matches(['\n', '\r']).to_owned();
-            if !replaced && line.starts_with("description=") {
-                line = format!("description={text}");
-                replaced = true;
-            }
-            out.push_str(&line);
-            out.push('\n');
-        }
-        if !replaced {
-            return false;
-        }
-        crate::fileio::replace_file(&path, out.as_bytes()).is_ok()
+        write_prop_file_in(&self.module_dir, text)
     }
+}
+
+fn read_prop_contents_in_dir(root_fd: BorrowedFd<'_>, prefer_orig: bool) -> Option<String> {
+    let names = if prefer_orig {
+        ["module.prop.orig", "module.prop"]
+    } else {
+        ["module.prop", "module.prop.orig"]
+    };
+    for name in names {
+        let Ok(mut file) = raw_fs::open_file_nofollow_nonblock(root_fd, OsStr::new(name)) else {
+            continue;
+        };
+        let mut contents = String::new();
+        if file.read_to_string(&mut contents).is_ok() {
+            return Some(contents);
+        }
+    }
+    None
+}
+
+fn write_prop_file_in(module_dir: &Path, text: &str) -> bool {
+    let Ok(root_fd) = raw_fs::open_dir_nofollow(module_dir) else {
+        return false;
+    };
+    let Some(contents) = read_prop_contents_in_dir(root_fd.as_fd(), false) else {
+        return false;
+    };
+
+    let mut out = String::with_capacity(contents.len() + text.len());
+    let mut replaced = false;
+    for line in contents.lines() {
+        let mut line = line.trim_end_matches(['\n', '\r']).to_owned();
+        if !replaced && line.starts_with("description=") {
+            line = format!("description={text}");
+            replaced = true;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if !replaced {
+        return false;
+    }
+    let temp_name = format!(".module.prop.tmp.{}", std::process::id());
+    raw_fs::write_file_atomic_in_dir(
+        root_fd.as_fd(),
+        OsStr::new("module.prop"),
+        OsStr::new(&temp_name),
+        out.as_bytes(),
+    )
+    .is_ok()
 }
 
 fn module_report(module: &ModuleInfo) -> ModuleReport<'_> {
@@ -365,4 +398,67 @@ fn set_prop_override(binary: &str, text: &str) -> bool {
         ],
         &[("KSU_MODULE", MODULE_ID), ("AP_MODULE", MODULE_ID)],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn write_prop_file_replaces_symlink_without_modifying_target() {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "znn-state-prop-{}-{}-{}",
+            std::process::id(),
+            procfs::now_ms(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let module = base.join("module");
+        let outside = base.join("outside.prop");
+        fs::create_dir_all(&module).unwrap();
+        fs::write(&outside, "id=outside\ndescription=sentinel\n").unwrap();
+
+        symlink(&outside, module.join("module.prop")).unwrap();
+        assert!(!write_prop_file_in(&module, "[active]"));
+        assert_eq!(
+            fs::read_to_string(&outside).unwrap(),
+            "id=outside\ndescription=sentinel\n"
+        );
+
+        fs::write(
+            module.join("module.prop.orig"),
+            "id=zygisknextsu\ndescription=Original\n",
+        )
+        .unwrap();
+        assert!(write_prop_file_in(&module, "[active] Original"));
+        assert_eq!(
+            fs::read_to_string(&outside).unwrap(),
+            "id=outside\ndescription=sentinel\n"
+        );
+        assert!(
+            fs::symlink_metadata(module.join("module.prop"))
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        assert_eq!(
+            fs::read_to_string(module.join("module.prop")).unwrap(),
+            "id=zygisknextsu\ndescription=[active] Original\n"
+        );
+
+        let sym_module = base.join("sym_module");
+        symlink(&module, &sym_module).unwrap();
+        assert!(!write_prop_file_in(&sym_module, "[hijacked]"));
+        assert_eq!(
+            fs::read_to_string(module.join("module.prop")).unwrap(),
+            "id=zygisknextsu\ndescription=[active] Original\n"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

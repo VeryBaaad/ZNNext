@@ -113,6 +113,7 @@ pub(crate) fn inline_hook_options_for(abi: &str) -> Vec<&'static str> {
             "hookzz",
             "whale",
             "baaadhook",
+            "yukiihook",
             "sandhook",
             "disable",
         ],
@@ -183,6 +184,13 @@ pub fn inline_hook_options() -> Vec<&'static str> {
 
 pub fn plt_hook_options() -> Vec<&'static str> {
     plt_hook_options_for(runtime_abi())
+}
+
+pub(crate) fn target_abi(is_64: bool) -> &'static str {
+    if is_64 {
+        return runtime_abi();
+    }
+    sibling_abi().unwrap_or_else(runtime_abi)
 }
 
 fn sibling_inline_options() -> Vec<&'static str> {

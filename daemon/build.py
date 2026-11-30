@@ -14,24 +14,41 @@ import legacy
 DAEMON_DIR = ROOT / "daemon"
 
 
+def resolve_mazoku_path(env=None):
+    source_env = os.environ if env is None else env
+    explicit = source_env.get("ZNN_MAZOKU_PATH", "").strip()
+    if explicit:
+        path = Path(explicit)
+        if not path.is_absolute():
+            path = (ROOT / path).resolve()
+        return path
+    if (ROOT / "module" / "private_key").is_file():
+        return None
+    devkey_dir = znn.ensure_ephemeral_devkey()
+    if devkey_dir is None:
+        return None
+    return (devkey_dir / "mazoku").resolve()
+
+
 def riscv64_linker(ndk):
     binaries = ndk / "toolchains" / "llvm" / "prebuilt" / znn.host_tag() / "bin"
-    candidates = sorted(
-        (
-            path
-            for path in binaries.glob("riscv64-linux-android*-clang")
-            if path.is_file()
-            and path.name.removeprefix("riscv64-linux-android")
-            .removesuffix("-clang")
-            .isdigit()
-        ),
-        key=lambda path: path.name,
-    )
-    if not candidates:
+    suffixes = (".exe", ".cmd", "") if os.name == "nt" else ("",)
+    matched = []
+    for suffix in suffixes:
+        for path in binaries.glob(f"riscv64-linux-android*-clang{suffix}"):
+            if not path.is_file():
+                continue
+            api = path.name.removeprefix("riscv64-linux-android").removesuffix(
+                f"-clang{suffix}"
+            )
+            if api.isdigit() and int(api) >= 35:
+                matched.append((int(api), suffixes.index(suffix), path))
+    if not matched:
         raise znn.BuildError(
-            f"the NDK has no riscv64 clang in {binaries}; NDK r27 or newer is required"
+            f"the NDK has no riscv64 clang (API >= 35) in {binaries}; NDK r27 or newer is required"
         )
-    return candidates[-1]
+    matched.sort(key=lambda item: (item[0], item[1]))
+    return matched[0][2]
 
 
 def build_abi(abi, variant, jobs, ndk, legacy_ndk, target_dir):
@@ -51,6 +68,7 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, target_dir):
 
     environment = os.environ.copy()
     environment.pop("RUSTFLAGS", None)
+    environment.pop("CARGO_ENCODED_RUSTFLAGS", None)
     if not unoptimized:
         codegen_units = znn.optimize.rust_codegen_units_for(settings, abi)
         if codegen_units != settings.rust_codegen_units:
@@ -74,6 +92,9 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, target_dir):
     environment["ZNN_VERSION"] = znn.reported_version(variant)
     environment["KPM_VERSION"] = znn.KPM_VERSION
     environment["ZNN_ANDROID_ABI"] = abi
+    mazoku_path = resolve_mazoku_path(environment)
+    if mazoku_path is not None:
+        environment["ZNN_MAZOKU_PATH"] = str(mazoku_path)
     environment["CARGO_TARGET_DIR"] = str(target_dir)
     environment["CARGO_BUILD_JOBS"] = str(jobs)
     environment["ANDROID_NDK_HOME"] = str(build_ndk)
@@ -85,9 +106,10 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, target_dir):
 
     if abi == "riscv64":
         linker = riscv64_linker(build_ndk)
+        ar_name = "llvm-ar.exe" if os.name == "nt" else "llvm-ar"
         environment["CARGO_TARGET_RISCV64_LINUX_ANDROID_LINKER"] = str(linker)
         environment["CC_riscv64_linux_android"] = str(linker)
-        environment["AR_riscv64_linux_android"] = str(linker.parent / "llvm-ar")
+        environment["AR_riscv64_linux_android"] = str(linker.parent / ar_name)
         command = [
             "cargo",
             "+nightly",
@@ -101,7 +123,10 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, target_dir):
         linker = legacy.legacy_linker(build_ndk, abi, workdir)
         environment[f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER"] = str(linker)
         if unoptimized:
-            environment["RUSTFLAGS"] = "-Zunstable-options -C linker-flavor=gnu-cc"
+            existing = environment.get(target_flags, "")
+            environment[target_flags] = (
+                f"{existing} -Zunstable-options -C linker-flavor=gnu-cc".strip()
+            )
         if abi == "armeabi":
             command = ["cargo", "+nightly", "build", "--target", target]
         else:
@@ -117,9 +142,15 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, target_dir):
                 target,
             ]
     else:
+        rustflags_tokens = environment.get(target_flags, "").split()
+        needs_nightly = (
+            bool(build_std)
+            or (not unoptimized and settings.rust_location_detail == "none")
+            or any(token.startswith("-Z") for token in rustflags_tokens)
+        )
         command = [
             "cargo",
-            *(("+nightly",) if build_std else ()),
+            *(("+nightly",) if needs_nightly else ()),
             "ndk",
             "-t",
             abi,
@@ -131,9 +162,8 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, target_dir):
     if variant == "release":
         command.append("--release")
     if split_symbols:
-        rustflags = "RUSTFLAGS" if "RUSTFLAGS" in environment else target_flags
-        flags = environment.get(rustflags, "")
-        environment[rustflags] = f"{flags} -C link-arg=-Wl,--build-id=sha1".strip()
+        flags = environment.get(target_flags, "")
+        environment[target_flags] = f"{flags} -C link-arg=-Wl,--build-id=sha1".strip()
 
     znn.run(command, cwd=DAEMON_DIR, env=environment, prefix=f"daemon {abi}")
 
@@ -146,7 +176,10 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, target_dir):
     if split_symbols:
         from native_symbols import split_binary
 
-        strip_mode = "all" if unoptimized else znn.optimize.strip_mode(settings, variant)
+        if unoptimized:
+            strip_mode = "none" if variant == "debug" else "all"
+        else:
+            strip_mode = znn.optimize.strip_mode(settings, variant)
         split_binary(produced, destination, ndk, strip_mode)
     else:
         shutil.copy2(produced, destination)
@@ -171,17 +204,30 @@ def main(argv=None):
     options = parse_arguments(argv)
     jobs = max(1, options.jobs)
     abis = options.abi or list(znn.ANDROID_ABIS)
-    ndk = znn.ndk_dir(options.ndk)
-    legacy_ndk = znn.ndk_dir(options.ndk_legacy, znn.LEGACY_NDK_VERSION)
+    needs_modern = any(abi not in znn.LEGACY_ANDROID_ABIS for abi in abis)
+    needs_legacy = any(abi in znn.LEGACY_ANDROID_ABIS for abi in abis)
+    split_symbols = os.environ.get("ZNN_SPLIT_DEBUG_SYMBOLS") == "1"
+    ndk = znn.ndk_dir(options.ndk) if (needs_modern or split_symbols) else None
+    legacy_ndk = (
+        znn.ndk_dir(options.ndk_legacy, znn.LEGACY_NDK_VERSION)
+        if needs_legacy
+        else None
+    )
     parallel = jobs >= 8 and len(abis) > 1
     per_abi = max(1, jobs // len(abis)) if parallel else jobs
 
     if any(abi in ("mips", "mips64") for abi in abis):
         legacy.patch_std_source()
+    resolve_mazoku_path()
+    ndk_parts = []
+    if ndk is not None:
+        ndk_parts.append(f"NDK {ndk.name}")
+    if legacy_ndk is not None:
+        ndk_parts.append(f"legacy {legacy_ndk.name}")
     print(
         f"daemon: {options.variant}, {len(abis)} ABI(s), {per_abi} job(s), "
         f"{'parallel' if parallel else 'shared target'}, "
-        f"NDK {ndk.name} (legacy {legacy_ndk.name})",
+        f"{', '.join(ndk_parts)}",
         flush=True,
     )
 

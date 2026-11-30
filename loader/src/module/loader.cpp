@@ -22,15 +22,21 @@
 #include "module/loader.h"
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <string.h>
 #include <unistd.h>
 
 #include <chrono>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 #include "api/api.h"
+#include "hook/engine.h"
 #include "ipc/channel.h"
 #include "log.h"
 #include "module/handle.h"
+#include "process/self.h"
 #include "utils/dlext.h"
 #include "utils/elf_util.h"
 
@@ -62,6 +68,64 @@ struct LoadRecord {
   }
 };
 
+std::mutex& loadedMutex() {
+  static auto* m = new std::mutex();
+  return *m;
+}
+
+std::vector<ModuleHandle*>& loadedModules() {
+  static auto* v = new std::vector<ModuleHandle*>();
+  return *v;
+}
+
+void companionAtforkPrepare() {
+  loadedMutex().lock();
+  for (ModuleHandle* h : loadedModules()) {
+    if (h) h->companion_mutex.lock();
+  }
+  hook::engineAtforkPrepare();
+  api::hookAtforkPrepare();
+  process::btiAtforkPrepare();
+}
+
+void companionAtforkParent() {
+  process::btiAtforkParent();
+  api::hookAtforkParent();
+  hook::engineAtforkParent();
+  auto& modules = loadedModules();
+  for (auto it = modules.rbegin(); it != modules.rend(); ++it) {
+    if (*it) (*it)->companion_mutex.unlock();
+  }
+  loadedMutex().unlock();
+}
+
+void companionAtforkChild() {
+  process::btiAtforkChild();
+  api::hookAtforkChild();
+  hook::engineAtforkChild();
+  auto& modules = loadedModules();
+  for (auto it = modules.rbegin(); it != modules.rend(); ++it) {
+    if (*it) {
+      (*it)->companion_accepting = false;
+      (*it)->companion_listen_fd.closeIfOwned();
+      (*it)->companion_in_flight_listen_fd.closeIfOwned();
+      (*it)->companion_channel.closeIfOwned();
+      (*it)->companion_mutex.unlock();
+    }
+  }
+  loadedMutex().unlock();
+}
+
+void ensureCompanionAtforkRegistered() {
+  static auto* atfork_once = new std::once_flag();
+  std::call_once(*atfork_once, [] {
+    (void)loadedMutex();
+    (void)loadedModules();
+    pthread_atfork(companionAtforkPrepare, companionAtforkParent,
+                   companionAtforkChild);
+  });
+}
+
 int openCompanionChannel(const Plan& plan, const PlanModule& module) {
   const int fd = ipc::bindChannel(plan.nonce, module.index);
   if (fd < 0) {
@@ -70,65 +134,154 @@ int openCompanionChannel(const Plan& plan, const PlanModule& module) {
   return fd;
 }
 
-void loadEntry(const Plan& plan, const PlanModule& entry) {
+void loadEntry(const Plan& plan, PlanModule& entry) {
   LoadRecord record{entry.path};
-  const long page_size = sysconf(_SC_PAGESIZE);
-  if (page_size > 0) {
-    size_t min_align = 0;
-    if (!elfLoadSegmentsFitPageSize(entry.fd, static_cast<size_t>(page_size),
-                                    &min_align) &&
-        min_align != 0) {
-      LOGW(
-          "%s is ELF-aligned to %zu bytes, but this process uses %ld-byte "
-          "pages; rebuild it with -Wl,-z,max-page-size=%ld",
-          entry.path.c_str(), min_align, page_size, page_size);
+  int module_fd = entry.fd;
+  entry.fd = -1;
+  struct FdGuard {
+    int* fd;
+    ~FdGuard() {
+      if (*fd >= 0) {
+        close(*fd);
+        *fd = -1;
+      }
     }
-  }
+  } fd_guard{&module_fd};
 
-  void* lib = dlopenFd(entry.fd, entry.path.c_str(), RTLD_NOW);
-  if (!lib) {
-    LOGE("dlopen %s (fd %d) failed: %s", entry.path.c_str(), entry.fd,
-         dlerror());
-    close(entry.fd);
-    return;
-  }
-  close(entry.fd);
+#if defined(__cpp_exceptions)
+  try {
+#endif
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size > 0) {
+      size_t min_align = 0;
+      if (!elfLoadSegmentsFitPageSize(module_fd, static_cast<size_t>(page_size),
+                                      &min_align) &&
+          min_align != 0) {
+        LOGW(
+            "%s is ELF-aligned to %zu bytes, but this process uses %ld-byte "
+            "pages; rebuild it with -Wl,-z,max-page-size=%ld",
+            entry.path.c_str(), min_align, page_size, page_size);
+      }
+    }
 
-  auto* m = reinterpret_cast<ZygiskNextModule*>(dlsym(lib, "zn_module"));
-  if (!m || !m->onModuleLoaded) {
-    LOGE("%s does not export zn_module", entry.path.c_str());
-    return;
-  }
-  if (m->target_api_version < 1 ||
-      m->target_api_version > ZYGISK_NEXT_API_VERSION) {
-    LOGW("%s declares API version %d, which is not supported",
-         entry.path.c_str(), m->target_api_version);
-    return;
-  }
+    const int orig_fd = module_fd;
+    void* lib = dlopenFd(module_fd, entry.path.c_str(), RTLD_NOW);
+    close(module_fd);
+    module_fd = -1;
+    if (!lib) {
+      const char* err = dlerror();
+      LOGE("dlopen %s (fd %d) failed: %s", entry.path.c_str(), orig_fd,
+           err ? err : "unknown error");
+      return;
+    }
 
-  auto* handle = new ModuleHandle();
-  handle->lib_path = entry.path;
+    auto* m = reinterpret_cast<ZygiskNextModule*>(dlsym(lib, "zn_module"));
+    if (!m || !m->onModuleLoaded) {
+      LOGE("%s does not export zn_module", entry.path.c_str());
+      dlclose(lib);
+      return;
+    }
+    if (m->target_api_version < 1 ||
+        m->target_api_version > ZYGISK_NEXT_API_VERSION) {
+      LOGW("%s declares API version %d, which is not supported",
+           entry.path.c_str(), m->target_api_version);
+      dlclose(lib);
+      return;
+    }
 
-  if (entry.companion) {
-    handle->has_companion = true;
-    handle->companion_nonce = plan.nonce;
-    handle->companion_index = entry.index;
-    memcpy(handle->companion_token, plan.token,
-           sizeof(handle->companion_token));
-    handle->companion_listen_fd = openCompanionChannel(plan, entry);
+    auto handle = std::unique_ptr<ModuleHandle>(new ModuleHandle());
+    handle->lib_path = entry.path;
+
+    if (entry.companion) {
+      handle->has_companion = true;
+      handle->companion_nonce = plan.nonce;
+      handle->companion_index = entry.index;
+      memcpy(handle->companion_token, plan.token,
+             sizeof(handle->companion_token));
+      handle->listener_owner_pid = getpid();
+      handle->companion_listen_fd.adopt(openCompanionChannel(plan, entry));
+    }
+
+    ModuleHandle* raw_handle = handle.get();
+    ensureCompanionAtforkRegistered();
+    {
+      std::lock_guard<std::mutex> lk(loadedMutex());
+      loadedModules().push_back(raw_handle);
+      handle.release();
+    }
+
+    struct CompanionLoadCleanup {
+      ModuleHandle* handle;
+      bool is_spawner;
+      bool* loaded;
+      ~CompanionLoadCleanup() {
+        if (!handle || !handle->has_companion) return;
+        if (!*loaded) {
+          std::unique_lock<std::mutex> lk(handle->companion_mutex);
+          handle->companion_cv.wait(
+              lk, [&] { return !handle->companion_accepting; });
+          handle->companion_listen_fd.closeIfOwned();
+          handle->companion_channel.closeIfOwned();
+          return;
+        }
+        if (!is_spawner) return;
+
+        int listen_fd = -1;
+        bool listen_matches = false;
+        uint32_t nonce = 0;
+        {
+          std::unique_lock<std::mutex> lk(handle->companion_mutex);
+          handle->companion_cv.wait(
+              lk, [&] { return !handle->companion_accepting; });
+          if (!handle->companion_channel.valid() &&
+              handle->companion_listen_fd.valid()) {
+            handle->companion_in_flight_listen_fd =
+                handle->companion_listen_fd.release();
+            listen_fd = handle->companion_in_flight_listen_fd.fd;
+            listen_matches = handle->companion_in_flight_listen_fd.matches();
+            nonce = handle->companion_nonce;
+            handle->companion_accepting = true;
+          }
+        }
+        if (listen_fd >= 0) {
+          if (listen_matches && handle->listener_owner_pid == getpid()) {
+            constexpr int kSpawnerDrainTimeoutMs = 500;
+            const int accepted =
+                ipc::acceptChannel(listen_fd, nonce, kSpawnerDrainTimeoutMs);
+            if (accepted >= 0) close(accepted);
+          }
+          std::lock_guard<std::mutex> lk(handle->companion_mutex);
+          handle->companion_in_flight_listen_fd.closeIfOwned();
+          handle->companion_accepting = false;
+          handle->companion_cv.notify_all();
+        }
+        std::lock_guard<std::mutex> lk(handle->companion_mutex);
+        handle->companion_listen_fd.closeIfOwned();
+        handle->companion_in_flight_listen_fd.closeIfOwned();
+        handle->companion_channel.closeIfOwned();
+      }
+    } companion_cleanup{raw_handle,
+                        entry.companion && process::isSpawnerProcess(),
+                        &record.loaded};
+
+    LOGI("loading module %s (companion=%s, api=%d)", entry.path.c_str(),
+         entry.companion ? "yes" : "no", m->target_api_version);
+    m->onModuleLoaded(raw_handle, api::apiForVersion(m->target_api_version));
+    record.loaded = true;
+#if defined(__cpp_exceptions)
+  } catch (...) {
+    LOGE("module %s threw an exception during load", entry.path.c_str());
   }
-
-  LOGI("loading module %s (companion=%s, api=%d)", entry.path.c_str(),
-       entry.companion ? "yes" : "no", m->target_api_version);
-  m->onModuleLoaded(handle, api::apiForVersion(m->target_api_version));
-  record.loaded = true;
+#endif
 }
 
 }  // namespace
 
-void loadAll(const Plan& plan) {
+void ensureCoreAtforkRegistered() { ensureCompanionAtforkRegistered(); }
+
+void loadAll(Plan& plan) {
   LOGI("loading %zu module(s) from the boot plan", plan.modules.size());
-  for (const auto& entry : plan.modules) loadEntry(plan, entry);
+  for (auto& entry : plan.modules) loadEntry(plan, entry);
 }
 
 }  // namespace znn::module

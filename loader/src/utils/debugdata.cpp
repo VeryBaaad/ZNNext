@@ -21,15 +21,17 @@
 
 #include "debugdata.h"
 
+#include <linux/xz.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <mutex>
 
 #include "LzmaDec.h"
 #include "debugdata_internal.h"
-#include "xz.h"
 
 namespace znn::debugdata {
 namespace {
@@ -38,7 +40,12 @@ constexpr uint32_t kMaxDictionarySize = 64u * 1024u * 1024u;
 
 constexpr uint8_t kXzMagic[] = {0xFD, '7', 'z', 'X', 'Z', 0x00};
 
-Backend g_backend = Backend::kLzma;
+std::atomic<Backend> g_backend{Backend::kLzma};
+
+size_t nextCapacity(size_t current) {
+  return current > kMaxDecompressedSize / 2 ? kMaxDecompressedSize
+                                            : current * 2;
+}
 
 std::once_flag g_crc_tables;
 
@@ -52,7 +59,7 @@ void ensureCrcTables() {
 }
 
 bool isXzStream(const uint8_t* data, size_t size) {
-  return size >= sizeof(kXzMagic) &&
+  return data && size >= sizeof(kXzMagic) &&
          memcmp(data, kXzMagic, sizeof(kXzMagic)) == 0;
 }
 
@@ -65,17 +72,40 @@ const ISzAlloc g_lzma_alloc = {lzmaAlloc, lzmaFree};
 }  // namespace
 
 bool lzmaAlone(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
-  if (size < 13 || isXzStream(data, size)) return false;
+  if (!data || size < 13 || isXzStream(data, size)) return false;
 
   uint64_t declared_size = 0;
   for (int i = 0; i < 8; ++i)
     declared_size |= static_cast<uint64_t>(data[5 + i]) << (8 * i);
 
-  const bool sized = declared_size != 0 && declared_size != UINT64_MAX;
+  const bool sized = declared_size != UINT64_MAX;
   if (sized && declared_size > kMaxDecompressedSize) return false;
 
   const uint8_t* payload = data + 13;
   const size_t payload_size = size - 13;
+  if (payload_size < 5 || data[0] >= 9u * 5u * 5u) return false;
+  uint32_t dict_size = 0;
+  for (int i = 0; i < 4; ++i) {
+    dict_size |= static_cast<uint32_t>(data[1 + i]) << (8 * i);
+  }
+  if (dict_size > kMaxDictionarySize) return false;
+
+  if (sized && declared_size == 0) {
+    if (payload[0] != 0) return false;
+    SizeT dest_len = 0;
+    SizeT src_len = payload_size;
+    ELzmaStatus status;
+    uint8_t dummy = 0;
+    const SRes result = LzmaDecode(&dummy, &dest_len, payload, &src_len, data,
+                                   5, LZMA_FINISH_END, &status, &g_lzma_alloc);
+    if (result != SZ_OK || dest_len != 0) return false;
+    if (status != LZMA_STATUS_FINISHED_WITH_MARK &&
+        status != LZMA_STATUS_MAYBE_FINISHED_WITHOUT_MARK) {
+      return false;
+    }
+    out.clear();
+    return true;
+  }
 
   size_t capacity =
       sized ? static_cast<size_t>(declared_size) : kInitialOutputSize;
@@ -91,14 +121,24 @@ bool lzmaAlone(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
         sized ? LZMA_FINISH_END : LZMA_FINISH_ANY, &status, &g_lzma_alloc);
     if (result != SZ_OK) return false;
 
-    if (status == LZMA_STATUS_FINISHED_WITH_MARK ||
-        status == LZMA_STATUS_MAYBE_FINISHED_WITHOUT_MARK) {
+    if (status == LZMA_STATUS_FINISHED_WITH_MARK) {
+      if (sized && dest_len != static_cast<SizeT>(declared_size)) return false;
+      if (dest_len > kMaxDecompressedSize) return false;
+      out.resize(dest_len);
+      return true;
+    }
+    if (sized && status == LZMA_STATUS_MAYBE_FINISHED_WITHOUT_MARK &&
+        dest_len == static_cast<SizeT>(declared_size)) {
       out.resize(dest_len);
       return true;
     }
 
-    if (sized || capacity >= kMaxDecompressedSize) return false;
-    capacity = std::min(capacity * 2, kMaxDecompressedSize);
+    if (sized || status == LZMA_STATUS_NEEDS_MORE_INPUT ||
+        dest_len < capacity || capacity > kMaxDecompressedSize) {
+      return false;
+    }
+    capacity = (capacity == kMaxDecompressedSize) ? (kMaxDecompressedSize + 1)
+                                                  : nextCapacity(capacity);
   }
 }
 
@@ -107,7 +147,8 @@ bool xzStream(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
 
   ensureCrcTables();
 
-  xz_dec* state = xz_dec_init(XZ_DYNALLOC, kMaxDictionarySize);
+  std::unique_ptr<xz_dec, decltype(&xz_dec_end)> state(
+      xz_dec_init(XZ_DYNALLOC, kMaxDictionarySize), xz_dec_end);
   if (!state) return false;
 
   out.resize(kInitialOutputSize);
@@ -120,23 +161,41 @@ bool xzStream(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
 
   bool done = false;
   while (true) {
-    const xz_ret result = xz_dec_run(state, &buffer);
+    const xz_ret result = xz_dec_run(state.get(), &buffer);
     if (result == XZ_STREAM_END) {
       out.resize(buffer.out_pos);
       done = true;
       break;
     }
-    if (result != XZ_OK || buffer.in_pos == buffer.in_size) break;
+    if (result != XZ_OK) break;
     if (buffer.out_pos < buffer.out_size) break;
-    if (out.size() >= kMaxDecompressedSize) break;
+    if (out.size() >= kMaxDecompressedSize) {
+      uint8_t probe = 0;
+      buffer.out = &probe;
+      buffer.out_pos = 0;
+      buffer.out_size = 1;
+      while (true) {
+        const size_t prev_in_pos = buffer.in_pos;
+        const xz_ret tail_res = xz_dec_run(state.get(), &buffer);
+        if (tail_res == XZ_STREAM_END && buffer.out_pos == 0) {
+          out.resize(kMaxDecompressedSize);
+          done = true;
+          break;
+        }
+        if (tail_res != XZ_OK || buffer.out_pos != 0 ||
+            buffer.in_pos == prev_in_pos) {
+          break;
+        }
+      }
+      break;
+    }
 
-    const size_t grown = std::min(out.size() * 2, kMaxDecompressedSize);
+    const size_t grown = nextCapacity(out.size());
     out.resize(grown);
     buffer.out = out.data();
     buffer.out_size = grown;
   }
 
-  xz_dec_end(state);
   return done;
 }
 
@@ -156,9 +215,11 @@ bool tryBackend(Backend backend, const uint8_t* data, size_t size,
 
 }  // namespace
 
-Backend backend() { return g_backend; }
+Backend backend() { return g_backend.load(std::memory_order_acquire); }
 
-void setBackend(Backend value) { g_backend = value; }
+void setBackend(Backend value) {
+  g_backend.store(value, std::memory_order_release);
+}
 
 bool parseBackend(const char* name, Backend* out) {
   if (!name || !out) return false;

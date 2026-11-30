@@ -22,6 +22,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <unistd.h>
 
 #include <string>
 #include <vector>
@@ -36,9 +37,78 @@ struct PlanModule {
 };
 
 struct Plan {
+  Plan() = default;
+  Plan(const Plan&) = delete;
+  Plan& operator=(const Plan&) = delete;
+  Plan(Plan&& other) noexcept
+      : modules(std::move(other.modules)),
+        inline_engine(std::move(other.inline_engine)),
+        inline_fallback_engine(std::move(other.inline_fallback_engine)),
+        inline_fd(other.inline_fd),
+        inline_fallback_fd(other.inline_fallback_fd),
+        plt_engine(std::move(other.plt_engine)),
+        plt_fallback_engine(std::move(other.plt_fallback_engine)),
+        plt_fd(other.plt_fd),
+        plt_fallback_fd(other.plt_fallback_fd),
+        debugdata(std::move(other.debugdata)),
+        nonce(other.nonce) {
+    for (size_t i = 0; i < sizeof(token); ++i) token[i] = other.token[i];
+    other.inline_fd = -1;
+    other.inline_fallback_fd = -1;
+    other.plt_fd = -1;
+    other.plt_fallback_fd = -1;
+    other.modules.clear();
+  }
+  Plan& operator=(Plan&& other) noexcept {
+    if (this != &other) {
+      closeOwnedFds();
+      modules = std::move(other.modules);
+      inline_engine = std::move(other.inline_engine);
+      inline_fallback_engine = std::move(other.inline_fallback_engine);
+      inline_fd = other.inline_fd;
+      inline_fallback_fd = other.inline_fallback_fd;
+      plt_engine = std::move(other.plt_engine);
+      plt_fallback_engine = std::move(other.plt_fallback_engine);
+      plt_fd = other.plt_fd;
+      plt_fallback_fd = other.plt_fallback_fd;
+      debugdata = std::move(other.debugdata);
+      nonce = other.nonce;
+      for (size_t i = 0; i < sizeof(token); ++i) token[i] = other.token[i];
+      other.inline_fd = -1;
+      other.inline_fallback_fd = -1;
+      other.plt_fd = -1;
+      other.plt_fallback_fd = -1;
+      other.modules.clear();
+    }
+    return *this;
+  }
+  ~Plan() { closeOwnedFds(); }
+
+  void closeOwnedFds() {
+    auto closeOne = [](int& fd) {
+      if (fd >= 0) {
+        close(fd);
+        fd = -1;
+      }
+    };
+    closeOne(inline_fd);
+    closeOne(inline_fallback_fd);
+    closeOne(plt_fd);
+    closeOne(plt_fallback_fd);
+    for (auto& m : modules) {
+      closeOne(m.fd);
+    }
+  }
+
   std::vector<PlanModule> modules;
   std::string inline_engine;
+  std::string inline_fallback_engine;
+  int inline_fd = -1;
+  int inline_fallback_fd = -1;
   std::string plt_engine;
+  std::string plt_fallback_engine;
+  int plt_fd = -1;
+  int plt_fallback_fd = -1;
   std::string debugdata;
   uint32_t nonce = 0;
   uint8_t token[16] = {};

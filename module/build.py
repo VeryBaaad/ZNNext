@@ -21,6 +21,7 @@ MODULE_DIR = ROOT / "module"
 SOURCE_DIR = MODULE_DIR / "src"
 STAGE_ROOT = MODULE_DIR / "build" / "outputs" / "module"
 PRIVATE_KEY = MODULE_DIR / "private_key"
+DEVKEY_DIR = MODULE_DIR / "build" / "devkey"
 SIGNER = MODULE_DIR / "sign" / "Cargo.toml"
 
 TEMPLATED_FILES = {"module.prop", "customize.sh", "late-load.sh", "post-fs-data.sh", "uninstall.sh"}
@@ -31,7 +32,7 @@ MACHIKADO_LAYOUT = {
     "machikado.x64": ("x86_64", "x86", "x86_64"),
     "machikado.arm": ("armeabi-v7a", "armeabi-v7a", "armeabi-v7a"),
     "machikado.armeabi": ("armeabi", "armeabi", "armeabi"),
-    "machikado.x86": ("x86", "x86", "x86_64"),
+    "machikado.x86": ("x86", "x86", "x86"),
     "machikado.riscv64": ("riscv64", "riscv64", "riscv64"),
     "machikado.mips": ("mips", "mips", "mips"),
     "machikado.mips64": ("mips64", "mips", "mips64"),
@@ -47,36 +48,76 @@ def sanitize_component(value):
     return re.sub(r"[^A-Z0-9]+", "_", value.upper()).strip("_")
 
 
-LICENSE_FILE_PATTERN = re.compile(r"^(LICENSE|COPYING)([.-].*)?$")
-MAIN_LICENSE_NAMES = ("LICENSE", "COPYING")
+LICENSE_FILE_PATTERN = re.compile(r"^(LICENSE|COPYING)([._-].*)?$", re.IGNORECASE)
+MAIN_LICENSE_NAMES = ("license", "copying")
 
 
 def license_rank(path):
+    lower = path.name.lower()
     try:
-        rank = MAIN_LICENSE_NAMES.index(path.name)
+        rank = MAIN_LICENSE_NAMES.index(lower)
     except ValueError:
         rank = len(MAIN_LICENSE_NAMES)
-    return rank, path.name.lower()
+    return rank, lower
 
 
 def merge_license_files(sources, destination):
     merged = bytearray()
-    for source in sources:
+    seen_blobs = set()
+    for item in sources:
+        blob = item.read_bytes() if isinstance(item, Path) else item
+        if blob in seen_blobs:
+            continue
+        seen_blobs.add(blob)
         if merged:
             merged.extend(b"\n" if merged.endswith(b"\n") else b"\n\n")
-        merged.extend(source.read_bytes())
+        merged.extend(blob)
     destination.write_bytes(bytes(merged))
 
 
+def extract_header_license_comment(header_path):
+    if not header_path.is_file():
+        return None
+    text = header_path.read_text(encoding="utf-8", errors="replace")
+    match = re.match(r"\s*/\*.*?\*/", text, re.DOTALL)
+    if not match:
+        return None
+    comment = match.group(0).strip() + "\n"
+    if "Copyright" in comment and "Redistribution" in comment:
+        return comment.encode("utf-8")
+    return None
+
+
 def component_licenses(component):
-    return sorted(
-        (
-            candidate
-            for candidate in component.iterdir()
-            if candidate.is_file() and LICENSE_FILE_PATTERN.match(candidate.name)
-        ),
-        key=license_rank,
-    )
+    search_dirs = [
+        component,
+        component / "src",
+        component / component.name,
+        component / "src" / "DOC",
+    ]
+    found = []
+    seen_paths = set()
+    for directory in search_dirs:
+        if not directory.is_dir():
+            continue
+        entries = sorted(
+            (
+                candidate
+                for candidate in directory.iterdir()
+                if candidate.is_file() and LICENSE_FILE_PATTERN.match(candidate.name)
+            ),
+            key=license_rank,
+        )
+        for candidate in entries:
+            resolved = candidate.resolve()
+            if resolved not in seen_paths:
+                seen_paths.add(resolved)
+                found.append(candidate)
+    if not found and component.name == "plthook":
+        extracted = extract_header_license_comment(component / "plthook.h")
+        if extracted is not None:
+            found.append(extracted)
+    return found
 
 
 def prepare_licenses(stage):
@@ -164,8 +205,45 @@ def expand_scripts(stage, variant):
         write_text(stage / name, expanded)
 
 
+def resolve_signing_keys(env=None):
+    source_env = os.environ if env is None else env
+    explicit = source_env.get("ZNN_MAZOKU_PATH", "").strip()
+    if explicit:
+        mazoku = Path(explicit)
+        if not mazoku.is_absolute():
+            mazoku = (ROOT / mazoku).resolve()
+        if not mazoku.is_file():
+            raise znn.BuildError(f"ZNN_MAZOKU_PATH does not exist: {mazoku}")
+        sibling_key = mazoku.parent / "private_key"
+        if sibling_key.is_file():
+            return mazoku, sibling_key
+        if PRIVATE_KEY.is_file():
+            return mazoku, PRIVATE_KEY
+        devkey_private = DEVKEY_DIR / "private_key"
+        if devkey_private.is_file():
+            return mazoku, devkey_private
+        raise znn.BuildError(
+            f"ZNN_MAZOKU_PATH={mazoku} has no matching private_key in "
+            f"{mazoku.parent}, {PRIVATE_KEY}, or {DEVKEY_DIR}"
+        )
+    if PRIVATE_KEY.is_file():
+        mazoku = SOURCE_DIR / "mazoku"
+        if not mazoku.is_file():
+            raise znn.BuildError(f"{mazoku.relative_to(ROOT)} is missing")
+        return mazoku, PRIVATE_KEY
+    devkey_private = DEVKEY_DIR / "private_key"
+    devkey_mazoku = DEVKEY_DIR / "mazoku"
+    if devkey_private.is_file() and devkey_mazoku.is_file():
+        return devkey_mazoku, devkey_private
+    raise znn.BuildError(
+        "missing module/private_key and module/build/devkey; "
+        "build daemon first or provide module/private_key"
+    )
+
+
 def copy_mazoku(stage):
-    shutil.copy2(SOURCE_DIR / "mazoku", stage / "mazoku")
+    mazoku, _ = resolve_signing_keys()
+    shutil.copy2(mazoku, stage / "mazoku")
 
 
 def copy_webroot(stage):
@@ -184,15 +262,28 @@ def copy_webroot(stage):
 
 def required_artifacts(variant):
     artifacts = []
+    missing_plugins = []
     for abi in znn.selected_abis(os.environ.get("ZNN_ABIS")):
         loader = Path(abi) / "libzn_loader.so"
         daemon = Path(abi) / "znnd"
         artifacts.append((znn.loader_output(variant) / loader, Path("lib") / loader))
         artifacts.append((znn.daemon_output(variant) / daemon, Path("bin") / daemon))
 
+        plugins_dir = znn.loader_output(variant) / abi / "plugins"
+        plugins = (
+            sorted(plugins_dir.glob("libzn_*.so")) if plugins_dir.is_dir() else []
+        )
+        if not plugins and abi not in ("mips", "mips64"):
+            missing_plugins.append(plugins_dir.relative_to(ROOT))
+        for plugin in plugins:
+            artifacts.append(
+                (plugin, Path("lib") / abi / "plugins" / plugin.name)
+            )
+
     missing = [
         source.relative_to(ROOT) for source, _ in artifacts if not source.is_file()
     ]
+    missing.extend(missing_plugins)
     if missing:
         paths = "\n".join(f"  {path}" for path in missing)
         raise znn.BuildError(f"missing required {variant} artifacts:\n{paths}")
@@ -200,34 +291,49 @@ def required_artifacts(variant):
 
 
 def copy_kpm(stage, variant, no_kpm):
+    if no_kpm:
+        print("kpm: disabled, the zip will not contain znn.kpm", file=sys.stderr)
+        return
     artifact = znn.kpm_output(variant) / "znn.kpm"
     if artifact.is_file():
         shutil.copy2(artifact, stage / "znn.kpm")
         print("kpm: packaging KernelPatch backend: znn.kpm", flush=True)
-        return
-    if no_kpm:
-        print("kpm: disabled, the zip will not contain znn.kpm", file=sys.stderr)
         return
     raise znn.BuildError(
         "znn.kpm was not built; build with a complete NDK or pass --no-kpm"
     )
 
 
-def sign_stage(stage):
-    outputs = set(MACHIKADO_LAYOUT)
-    if not PRIVATE_KEY.is_file():
-        print("no private_key found, this build will not be signed", flush=True)
-        for name in outputs:
-            (stage / name).write_bytes(b"")
-        return
+def eligible_machikado_layouts(stage, packaged_abis=None):
+    allowed = None if packaged_abis is None else set(packaged_abis)
+    selected = {}
+    for output, (abi, abi32, abi64) in MACHIKADO_LAYOUT.items():
+        if allowed is not None and abi not in allowed:
+            continue
+        if not (stage / f"bin/{abi}/znnd").is_file():
+            continue
+        if not (stage / f"lib/{abi64}/libzn_loader.so").is_file():
+            continue
+        if abi == abi32 and not (stage / f"lib/{abi32}/libzn_loader.so").is_file():
+            continue
+        selected[output] = (abi, abi32, abi64)
+    if not selected:
+        raise znn.BuildError("no machikado layouts match the packaged ABIs in stage")
+    return selected
+
+
+def sign_stage(stage, packaged_abis=None):
+    _, private_key = resolve_signing_keys()
+    layouts = eligible_machikado_layouts(stage, packaged_abis)
 
     lines = []
-    for output, (abi, abi32, abi64) in MACHIKADO_LAYOUT.items():
+    for output, (abi, abi32, abi64) in layouts.items():
         entries = [
             ("module.prop.orig", "module.prop"),
             ("post-fs-data.sh", "post-fs-data.sh"),
             ("late-load.sh", "late-load.sh"),
             ("emulated-soft-reboot.sh", "emulated-soft-reboot.sh"),
+            ("bugreport.sh", "bugreport.sh"),
             ("sepolicy.rule", "sepolicy.rule"),
             ("uninstall.sh", "uninstall.sh"),
             ("mazoku", "mazoku"),
@@ -235,10 +341,27 @@ def sign_stage(stage):
             ("lib/libzn_loader.so", f"lib/{abi32}/libzn_loader.so"),
             ("lib64/libzn_loader.so", f"lib/{abi64}/libzn_loader.so"),
         ]
+        if abi != abi32:
+            entries.append(("bin/znnd32", f"bin/{abi32}/znnd"))
+        if output == "machikado.arm64":
+            entries.append(("znn.kpm", "znn.kpm"))
         for target, source in entries:
             if not (stage / source).is_file():
                 continue
             lines.append(f"{output}\t{target}\t{source}")
+        for target_prefix, plugin_abi in (
+            ("lib/plugins", abi32),
+            ("lib64/plugins", abi64),
+        ):
+            plugin_dir = stage / "lib" / plugin_abi / "plugins"
+            if not plugin_dir.is_dir():
+                continue
+            for plugin in sorted(plugin_dir.glob("*.so")):
+                if plugin.is_file():
+                    source_rel = plugin.relative_to(stage).as_posix()
+                    lines.append(
+                        f"{output}\t{target_prefix}/{plugin.name}\t{source_rel}"
+                    )
         webroot = stage / "webroot"
         if webroot.is_dir():
             for path in sorted(webroot.rglob("*")):
@@ -249,6 +372,22 @@ def sign_stage(stage):
     jobs_file = MODULE_DIR / "build" / "sign-jobs.txt"
     jobs_file.parent.mkdir(parents=True, exist_ok=True)
     jobs_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    staged_mazoku = stage / "mazoku"
+    if not staged_mazoku.is_file():
+        raise znn.BuildError("staged mazoku is missing before signing")
+    mazoku_bytes = staged_mazoku.read_bytes()
+    if len(mazoku_bytes) != 96:
+        raise znn.BuildError(
+            f"staged mazoku must be 96 bytes, found {len(mazoku_bytes)}"
+        )
+    private_key_bytes = private_key.read_bytes()
+    if len(private_key_bytes) != 64:
+        raise znn.BuildError(
+            f"private key {private_key} must be 64 bytes, found {len(private_key_bytes)}"
+        )
+    expected_member_pk = private_key_bytes[32:64]
+    expected_org_pk = mazoku_bytes[64:96]
 
     environment = os.environ.copy()
     environment["CARGO_TARGET_DIR"] = str(MODULE_DIR / "build" / "sign-target")
@@ -263,17 +402,37 @@ def sign_stage(stage):
             str(SIGNER),
             "--",
             str(stage),
-            str(PRIVATE_KEY),
+            str(private_key),
             str(jobs_file),
+            str(staged_mazoku),
+            znn.MODULE_ID,
         ],
         cwd=ROOT,
         env=environment,
         prefix="sign",
     )
-    for name in outputs:
+    for name in layouts:
         path = stage / name
         if not path.is_file() or path.stat().st_size != 96:
             raise znn.BuildError(f"signer produced no valid {name}")
+        blob = path.read_bytes()
+        if blob[64:96] != expected_member_pk:
+            raise znn.BuildError(
+                f"{name} embedded public key does not match {private_key}"
+            )
+    checked_daemons = set()
+    for abi, abi32, _ in layouts.values():
+        for daemon_abi in (abi, abi32):
+            daemon_rel = Path("bin") / daemon_abi / "znnd"
+            daemon_path = stage / daemon_rel
+            if daemon_rel in checked_daemons or not daemon_path.is_file():
+                continue
+            checked_daemons.add(daemon_rel)
+            if expected_org_pk not in daemon_path.read_bytes():
+                raise znn.BuildError(
+                    f"{daemon_rel.as_posix()} does not contain the ORG_PUBLIC_KEY "
+                    "from staged mazoku; rebuild daemon with matching ZNN_MAZOKU_PATH"
+                )
 
 
 def sha256(path):
@@ -346,14 +505,20 @@ def build_zip(stage, archive, sevenzip_path):
     )
 
 
-def archive_load_alignment(archive, abis, sevenzip):
-    members = {
-        abi: (f"bin/{abi}/znnd", f"lib/{abi}/libzn_loader.so") for abi in abis
-    }
+def archive_load_alignment(archive, abis, entries, sevenzip):
+    members = {}
+    for abi in abis:
+        plugin_prefix = f"lib/{abi}/plugins/"
+        plugins = sorted(
+            entry
+            for entry in entries
+            if entry.startswith(plugin_prefix) and entry.endswith(".so")
+        )
+        members[abi] = (f"bin/{abi}/znnd", f"lib/{abi}/libzn_loader.so", *plugins)
     if not members:
         return {}
     with tempfile.TemporaryDirectory() as directory:
-        paths = [name for pair in members.values() for name in pair]
+        paths = [name for group in members.values() for name in group]
         znn.run(
             [
                 znn.seven_zip(sevenzip), "x", "-tzip", "-y", "-bso0", "-bsp0",
@@ -365,9 +530,9 @@ def archive_load_alignment(archive, abis, sevenzip):
         return {
             abi: {
                 Path(name).name: load_segments_aligned_16k(Path(directory) / name)
-                for name in pair
+                for name in group
             }
-            for abi, pair in members.items()
+            for abi, group in members.items()
         }
 
 
@@ -386,7 +551,9 @@ def write_compatibility_manifest(archive, sevenzip=None):
         "archive": archive.name,
         "sha256": sha256(archive),
         "packagedAbis": abis,
-        "elfLoadAligned16KiB": archive_load_alignment(archive, abis, sevenzip),
+        "elfLoadAligned16KiB": archive_load_alignment(
+            archive, abis, entries, sevenzip
+        ),
         "minSdk": znn.ANDROID_MIN_SDK,
         "webui": "webroot/index.html" in entries,
         "kpm": "znn.kpm" in entries,
@@ -396,20 +563,21 @@ def write_compatibility_manifest(archive, sevenzip=None):
     return path
 
 
-def write_symbol_archive(output, stage, artifacts):
+def write_symbol_archive(output, stage, artifacts, variant):
+    _ = variant
     ndk = znn.ndk_dir()
     build_ids = {}
     with tempfile.TemporaryDirectory(dir=output.parent) as directory, zipfile.ZipFile(
         output, "w", compression=zipfile.ZIP_DEFLATED
     ) as symbols:
-        for source, relative in artifacts:
+        for index, (source, relative) in enumerate(artifacts):
             debug = source.with_name(source.name + ".dbg")
             if not debug.is_file():
                 raise znn.BuildError(
                     f"missing debug symbols for {relative}: rebuild with --split-debug-symbols"
                 )
             name = relative.as_posix() + ".dbg"
-            snapshot = Path(directory) / debug.name
+            snapshot = Path(directory) / f"{index}_{debug.name}"
             shutil.copy2(debug, snapshot)
             build_ids[name] = validate_pair(stage / relative, snapshot, ndk)
             symbols.write(snapshot, name)
@@ -417,6 +585,7 @@ def write_symbol_archive(output, stage, artifacts):
 
 
 def package(variant, no_kpm, sevenzip=None):
+    packaged_abis = znn.selected_abis(os.environ.get("ZNN_ABIS"))
     artifacts = required_artifacts(variant)
     stage = STAGE_ROOT / variant
     shutil.rmtree(stage, ignore_errors=True)
@@ -433,7 +602,7 @@ def package(variant, no_kpm, sevenzip=None):
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
     copy_kpm(stage, variant, no_kpm)
-    sign_stage(stage)
+    sign_stage(stage, packaged_abis)
     write_checksums(stage)
     archive = znn.zip_path(variant)
     archive.parent.mkdir(parents=True, exist_ok=True)
@@ -442,7 +611,7 @@ def package(variant, no_kpm, sevenzip=None):
         symbols = built.with_suffix(".symbols.zip")
         split = os.environ.get("ZNN_SPLIT_DEBUG_SYMBOLS") == "1"
         if split:
-            write_symbol_archive(symbols, stage, artifacts)
+            write_symbol_archive(symbols, stage, artifacts, variant)
         build_zip(stage, built, znn.seven_zip(sevenzip))
         manifest = write_compatibility_manifest(built, sevenzip)
         destination = archive.with_name(manifest.name)

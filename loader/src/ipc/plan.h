@@ -27,7 +27,7 @@
 namespace znn::ipc {
 
 constexpr uint32_t kPlanMagic = 0x5A4E4E31;  //"ZNN1"
-constexpr uint32_t kPlanVersion = 3;
+constexpr uint32_t kPlanVersion = 4;
 
 constexpr uint32_t kPlanModuleCompanion = 1u << 0;
 
@@ -56,15 +56,22 @@ struct Plan {
   uint32_t module_count;
   uint32_t nonce;
   uint8_t token[kCompanionTokenBytes];
+  int32_t loader_fd;
+  int32_t inline_fd;
+  int32_t inline_fallback_fd;
+  int32_t plt_fd;
+  int32_t plt_fallback_fd;
   PlanString inline_engine;
+  PlanString inline_fallback_engine;
   PlanString plt_engine;
+  PlanString plt_fallback_engine;
   PlanString debugdata;
 };
 
 constexpr size_t kPlanHeaderSize = sizeof(Plan);
 constexpr size_t kPlanModuleSize = sizeof(PlanModule);
 
-static_assert(kPlanHeaderSize == 60, "the boot plan header must stay 60 bytes");
+static_assert(kPlanHeaderSize == 96, "the boot plan header must stay 96 bytes");
 static_assert(kPlanModuleSize == 20, "a boot plan module must stay 20 bytes");
 
 size_t channelName(uint32_t nonce, uint32_t index, char* out);

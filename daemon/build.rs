@@ -23,8 +23,12 @@ fn mazoku_key() {
     const SIGNATURE_LEN: usize = 64;
     const BLOB_LEN: usize = SIGNATURE_LEN + 32;
 
-    let source = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
-        .join("../module/src/mazoku");
+    println!("cargo:rerun-if-env-changed=ZNN_MAZOKU_PATH");
+    let source = match std::env::var("ZNN_MAZOKU_PATH") {
+        Ok(path) if !path.trim().is_empty() => PathBuf::from(path),
+        _ => PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("../module/src/mazoku"),
+    };
     let destination =
         PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR is set by cargo")).join("mazoku.rs");
 
@@ -59,6 +63,10 @@ fn mazoku_key() {
 
 fn android_page_alignment() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
+        return;
+    }
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if arch == "mips" || arch == "mips64" {
         return;
     }
     println!("cargo:rustc-link-arg-bins=-Wl,-z,max-page-size=16384");

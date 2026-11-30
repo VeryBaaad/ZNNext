@@ -24,6 +24,9 @@ set_target_properties(urhook PROPERTIES
 target_include_directories(urhook PUBLIC
     "${URHOOK_SOURCE_DIR}/include"
 )
+target_include_directories(urhook PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../.."
+)
 if (TARGET cxx::cxx)
     get_target_property(URHOOK_CXX_INCLUDES cxx::cxx INTERFACE_INCLUDE_DIRECTORIES)
     if (URHOOK_CXX_INCLUDES)
@@ -36,6 +39,3 @@ target_compile_options(urhook PRIVATE
     -fexceptions
     -funwind-tables
 )
-
-set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/plthook_capi.cpp"
-    PROPERTIES COMPILE_OPTIONS "-fno-exceptions")

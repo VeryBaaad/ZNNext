@@ -25,16 +25,17 @@ use std::os::fd::{BorrowedFd, RawFd};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 pub fn poll_readable(descriptors: &[RawFd], timeout_ms: i32) -> io::Result<Vec<RawFd>> {
-    if descriptors.is_empty() {
+    let valid: Vec<RawFd> = descriptors.iter().copied().filter(|&fd| fd >= 0).collect();
+    if valid.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mut poll_descriptors: Vec<PollFd> = descriptors
+    let mut poll_descriptors: Vec<PollFd> = valid
         .iter()
-        .map(|descriptor| {
-            // SAFETY: the caller keeps every descriptor open for the whole call
+        .map(|&descriptor| {
+            // SAFETY: `descriptor >= 0` and the caller keeps every descriptor open for the whole call.
             PollFd::new(
-                unsafe { BorrowedFd::borrow_raw(*descriptor) },
+                unsafe { BorrowedFd::borrow_raw(descriptor) },
                 PollFlags::POLLIN,
             )
         })
@@ -51,6 +52,33 @@ pub fn poll_readable(descriptors: &[RawFd], timeout_ms: i32) -> io::Result<Vec<R
                 .revents()
                 .is_some_and(|events| !events.is_empty())
         })
-        .map(|(index, _)| descriptors[index])
+        .map(|(index, _)| valid[index])
         .collect())
+}
+
+pub fn poll_writable(fd: RawFd, timeout_ms: i32) -> io::Result<bool> {
+    if fd < 0 {
+        return Ok(false);
+    }
+    // SAFETY: `fd >= 0` and the caller keeps the descriptor open for the whole call.
+    let mut poll_descriptors = [PollFd::new(
+        unsafe { BorrowedFd::borrow_raw(fd) },
+        PollFlags::POLLOUT,
+    )];
+    let timeout = PollTimeout::try_from(timeout_ms).unwrap_or(PollTimeout::ZERO);
+    poll(&mut poll_descriptors, timeout).map_err(io::Error::from)?;
+    Ok(poll_descriptors[0]
+        .revents()
+        .is_some_and(|events| !events.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_negative_descriptors() {
+        assert_eq!(poll_readable(&[-1, -42], 0).unwrap(), Vec::<RawFd>::new());
+        assert!(!poll_writable(-1, 0).unwrap());
+    }
 }

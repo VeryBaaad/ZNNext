@@ -24,6 +24,8 @@
 namespace znn::hook {
 
 bool inlineHook(void* target, void* replacement, void** original);
-bool inlineUnhook(void* target);
+bool inlineUnhook(void* target, bool target_unloaded = false);
+bool inlineBackendSupportsChaining();
+bool inlineBackendSupportsUnhook(bool target_unloaded = false);
 
 }  // namespace znn::hook

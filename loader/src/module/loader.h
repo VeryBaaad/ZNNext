@@ -25,6 +25,7 @@
 
 namespace znn::module {
 
-void loadAll(const Plan& plan);
+void ensureCoreAtforkRegistered();
+void loadAll(Plan& plan);
 
 }  // namespace znn::module

@@ -24,6 +24,8 @@ BUILD_SCRIPT = ROOT / "build.py"
 KPM_MANIFEST = KPM_DIR / "version.properties"
 DAEMON_MANIFEST = DAEMON_DIR / "Cargo.toml"
 DAEMON_LOCK = DAEMON_DIR / "Cargo.lock"
+DEVKEY_DIR = MODULE_DIR / "build" / "devkey"
+DEVKEY_MANIFEST = ROOT / ".github" / "scripts" / "mazoku-devkey" / "Cargo.toml"
 VERSION_PATTERN = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
 
 MODULE_ID = "zygisknextsu"
@@ -84,6 +86,7 @@ RUST_TARGETS = {
     "mips64": "mips64el-linux-android",
 }
 VARIANTS = ("debug", "release")
+COMPONENTS = ("loader", "daemon", "kpm", "webui")
 
 DEFAULT_CFLAGS = [
     "-Wall",
@@ -325,15 +328,42 @@ def host_tag():
     return "windows-x86_64"
 
 
+def _unescape_properties_value(value):
+    out = []
+    index = 0
+    length = len(value)
+    while index < length:
+        char = value[index]
+        if char == "\\" and index + 1 < length:
+            nxt = value[index + 1]
+            if nxt in ("\\", ":", "=", " ", "#", "!"):
+                out.append(nxt)
+                index += 2
+                continue
+            if nxt == "u" and index + 6 <= length:
+                hex_digits = value[index + 2 : index + 6]
+                if all(c in "0123456789abcdefABCDEF" for c in hex_digits):
+                    out.append(chr(int(hex_digits, 16)))
+                    index += 6
+                    continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def local_sdk():
     properties = ROOT / "local.properties"
     if not properties.is_file():
         return None
     for line in properties.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("sdk.dir="):
-            value = line.split("=", 1)[1].strip()
+        stripped = line.strip()
+        if stripped.startswith("#") or stripped.startswith("!"):
+            continue
+        match = re.match(r"^sdk\.dir\s*[:=]\s*(.*)$", stripped)
+        if match:
+            value = match.group(1).strip()
             if value:
-                return Path(value)
+                return Path(_unescape_properties_value(value))
     return None
 
 
@@ -391,7 +421,12 @@ def ndk_dir(override=None, version=ANDROID_NDK_VERSION):
         return path.resolve()
 
     candidates = []
-    for variable in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"):
+    env_vars = (
+        ("ANDROID_NDK_LEGACY_HOME", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK")
+        if version == LEGACY_NDK_VERSION
+        else ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK")
+    )
+    for variable in env_vars:
         value = os.environ.get(variable)
         if value:
             candidates.append(Path(value))
@@ -406,8 +441,13 @@ def ndk_dir(override=None, version=ANDROID_NDK_VERSION):
     existing = [path for path in candidates if path.is_dir()]
     usable = [path for path in existing if ndk_usable(path, version)]
     if not usable:
+        hint = (
+            "ANDROID_NDK_LEGACY_HOME or ANDROID_NDK_HOME"
+            if version == LEGACY_NDK_VERSION
+            else "ANDROID_NDK_HOME"
+        )
         raise BuildError(
-            "no usable Android NDK found; set ANDROID_NDK_HOME to "
+            f"no usable Android NDK found; set {hint} to "
             f"NDK {version} or install it under <sdk>/ndk/"
             + (
                 " (checked: "
@@ -582,48 +622,123 @@ def selected_abis(configured):
     return [abi for abi in ANDROID_ABIS if abi in selected]
 
 
+def selected_components(configured):
+    if not configured:
+        return list(COMPONENTS)
+    selected = [part.strip() for part in configured.split(",") if part.strip()]
+    if not selected:
+        raise BuildError("component list must contain at least one component")
+    unknown = [part for part in selected if part not in COMPONENTS]
+    if unknown:
+        raise BuildError(
+            f"unknown component(s): {', '.join(unknown)}; "
+            f"choose from {', '.join(COMPONENTS)}"
+        )
+    return [part for part in COMPONENTS if part in selected]
+
+
+def ensure_ephemeral_devkey():
+    if (MODULE_DIR / "private_key").is_file():
+        return None
+    private_key = DEVKEY_DIR / "private_key"
+    mazoku = DEVKEY_DIR / "mazoku"
+    if (
+        private_key.is_file()
+        and private_key.stat().st_size == 64
+        and mazoku.is_file()
+        and mazoku.stat().st_size == 96
+    ):
+        return DEVKEY_DIR
+    DEVKEY_DIR.mkdir(parents=True, exist_ok=True)
+    environment = os.environ.copy()
+    environment["CARGO_TARGET_DIR"] = str(MODULE_DIR / "build" / "devkey-target")
+    run(
+        [
+            "cargo",
+            "run",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            str(DEVKEY_MANIFEST),
+            "--",
+            "--out-dir",
+            str(DEVKEY_DIR),
+        ],
+        cwd=ROOT,
+        env=environment,
+        prefix="devkey",
+    )
+    if (
+        not private_key.is_file()
+        or private_key.stat().st_size != 64
+        or not mazoku.is_file()
+        or mazoku.stat().st_size != 96
+    ):
+        raise BuildError(f"failed to generate ephemeral devkey in {DEVKEY_DIR}")
+    return DEVKEY_DIR
+
+
 def build_artifacts(variant, options, state):
-    verify_versions(not options.no_kpm)
+    components = set(selected_components(options.components))
+    verify_versions("kpm" in components and not options.no_kpm)
     env = state["env"]
+    if (
+        "daemon" in components
+        and not env.get("ZNN_MAZOKU_PATH", "").strip()
+        and not (MODULE_DIR / "private_key").is_file()
+    ):
+        devkey_dir = ensure_ephemeral_devkey()
+        if devkey_dir is not None:
+            env["ZNN_MAZOKU_PATH"] = str((devkey_dir / "mazoku").resolve())
     jobs = options.jobs
-    loader_jobs = max(1, jobs * 55 // 100)
-    daemon_jobs = max(1, jobs - loader_jobs)
+    if "loader" in components and "daemon" in components:
+        loader_jobs = max(1, jobs * 55 // 100)
+        daemon_jobs = max(1, jobs - loader_jobs)
+    else:
+        loader_jobs = jobs
+        daemon_jobs = jobs
     abis = selected_abis(options.abis)
 
-    loader_cmd = script("loader", variant, "--jobs", loader_jobs)
-    for abi in abis:
-        loader_cmd += ["--abi", abi]
-    if options.ccache is not None:
-        loader_cmd += ["--ccache", options.ccache]
-    if options.ndk:
-        loader_cmd += ["--ndk", options.ndk]
-    if options.ndk_legacy:
-        loader_cmd += ["--ndk-legacy", options.ndk_legacy]
-    if options.libcxx_aar:
-        loader_cmd += ["--libcxx-aar", options.libcxx_aar]
+    tasks = []
+    if "loader" in components:
+        loader_cmd = script("loader", variant, "--jobs", loader_jobs)
+        for abi in abis:
+            loader_cmd += ["--abi", abi]
+        if options.ccache is not None:
+            loader_cmd += ["--ccache", options.ccache]
+        if options.ndk:
+            loader_cmd += ["--ndk", options.ndk]
+        if options.ndk_legacy:
+            loader_cmd += ["--ndk-legacy", options.ndk_legacy]
+        if options.libcxx_aar:
+            loader_cmd += ["--libcxx-aar", options.libcxx_aar]
+        tasks.append(("loader", lambda: run(loader_cmd, env=env)))
 
-    daemon_cmd = script("daemon", variant, "--jobs", daemon_jobs)
-    for abi in abis:
-        daemon_cmd += ["--abi", abi]
-    if options.ndk:
-        daemon_cmd += ["--ndk", options.ndk]
-    if options.ndk_legacy:
-        daemon_cmd += ["--ndk-legacy", options.ndk_legacy]
+    if "daemon" in components:
+        daemon_cmd = script("daemon", variant, "--jobs", daemon_jobs)
+        for abi in abis:
+            daemon_cmd += ["--abi", abi]
+        if options.ndk:
+            daemon_cmd += ["--ndk", options.ndk]
+        if options.ndk_legacy:
+            daemon_cmd += ["--ndk-legacy", options.ndk_legacy]
+        tasks.append(("daemon", lambda: run(daemon_cmd, env=env)))
 
-    kpm_cmd = script("kpm", variant)
-    if options.no_kpm:
-        kpm_cmd.append("--no-kpm")
-    if options.kpm_btf:
-        kpm_cmd.append("--btf")
-    if options.ndk:
-        kpm_cmd += ["--ndk", options.ndk]
+    if "kpm" in components:
+        kpm_cmd = script("kpm", variant)
+        if options.no_kpm:
+            kpm_cmd.append("--no-kpm")
+        if options.kpm_btf:
+            kpm_cmd.append("--btf")
+        if options.ndk:
+            kpm_cmd += ["--ndk", options.ndk]
+        tasks.append(("kpm", lambda: run(kpm_cmd, env=env)))
 
-    tasks = [
-        ("loader", lambda: run(loader_cmd, env=env)),
-        ("daemon", lambda: run(daemon_cmd, env=env)),
-        ("kpm", lambda: run(kpm_cmd, env=env)),
-    ]
-    build_webui = not options.skip_webui and not state["webui"]
+    build_webui = (
+        "webui" in components
+        and not options.skip_webui
+        and not state["webui"]
+    )
     if build_webui:
         tasks.append(
             ("webui", lambda: run(script("webui"), env=env))
@@ -646,7 +761,43 @@ def adb_command(action, variant, options, state):
     run(script("module", action, variant), env=state["env"])
 
 
+def _is_windows_junction(path):
+    if os.name != "nt":
+        return False
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return isjunction(path)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    if reparse_tag:
+        return reparse_tag == 0xA0000003
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & 0x400) and not os.path.islink(path)
+
+
+def _unlink_junctions(root):
+    if os.name != "nt" or (not root.exists() and not _is_windows_junction(root)):
+        return
+    if _is_windows_junction(root):
+        os.rmdir(root)
+        return
+    for current, dirnames, _ in os.walk(root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        keep = []
+        for name in dirnames:
+            candidate = current_path / name
+            if _is_windows_junction(candidate):
+                os.rmdir(candidate)
+            else:
+                keep.append(name)
+        dirnames[:] = keep
+
+
 def clean():
+    _unlink_junctions(DAEMON_DIR / "build")
     targets = [
         ROOT / "build",
         LOADER_DIR / "build",
@@ -891,6 +1042,14 @@ def parse_arguments(argv):
             f"(default: all of {', '.join(ANDROID_ABIS)})"
         ),
     )
+    parser.add_argument(
+        "--components",
+        default=None,
+        help=(
+            "comma-separated components to build "
+            f"(default: all of {', '.join(COMPONENTS)})"
+        ),
+    )
     add_optimization_arguments(parser)
     return parser.parse_args(argv)
 
@@ -906,10 +1065,16 @@ def report_sizes(variants, abis):
         )
         for abi in abis:
             loader = loader_output(variant) / abi / "libzn_loader.so"
+            plugins_dir = loader_output(variant) / abi / "plugins"
             daemon = daemon_output(variant) / abi / "znnd"
             parts = []
             if loader.is_file():
                 parts.append(f"loader {loader.stat().st_size}")
+            if plugins_dir.is_dir():
+                plugins = sorted(plugins_dir.glob("libzn_*.so"))
+                if plugins:
+                    total = sum(plugin.stat().st_size for plugin in plugins)
+                    parts.append(f"plugins {len(plugins)} ({total})")
             if daemon.is_file():
                 parts.append(f"daemon {daemon.stat().st_size}")
             if parts:
@@ -927,24 +1092,65 @@ def main(argv=None):
 
     settings = optimization_settings(options)
     abis = selected_abis(options.abis)
+    components = selected_components(options.components)
     if len(abis) != len(ANDROID_ABIS):
         print(f"abis: {', '.join(abis)}", flush=True)
+    if len(components) != len(COMPONENTS):
+        print(f"components: {', '.join(components)}", flush=True)
     parsed = parse_tasks(options.tasks)
-    needs_ndk = any(
+    needs_build = not options.no_build and any(
         kind not in ("clean", "webui", "sync-version") for _, kind, _, _ in parsed
+    )
+    needs_package = any(
+        kind == "zip"
+        or (
+            not options.no_build
+            and kind
+            in (
+                "push",
+                "install-ksu",
+                "install-magisk",
+                "install-ksu-reboot",
+                "install-magisk-reboot",
+            )
+        )
+        for _, kind, _, _ in parsed
+    )
+    builds_abi_native = needs_build and any(
+        part in components for part in ("loader", "daemon")
+    )
+    builds_kpm = needs_build and "kpm" in components and not options.no_kpm
+    needs_symbol_ndk = options.split_debug_symbols and (
+        builds_abi_native or needs_package
+    )
+    needs_modern_ndk = (
+        (builds_abi_native and any(abi not in LEGACY_ANDROID_ABIS for abi in abis))
+        or builds_kpm
+        or needs_symbol_ndk
+    )
+    needs_legacy_ndk = builds_abi_native and any(
+        abi in LEGACY_ANDROID_ABIS for abi in abis
     )
     env = os.environ.copy()
     env[optimize.ENVIRONMENT_KEY] = settings.to_environment()
     env["ZNN_SPLIT_DEBUG_SYMBOLS"] = "1" if options.split_debug_symbols else "0"
     env["ZNN_ABIS"] = ",".join(abis)
-    if needs_ndk:
+    if needs_modern_ndk:
         ndk = ndk_dir(options.ndk)
-        legacy_ndk = ndk_dir(options.ndk_legacy, LEGACY_NDK_VERSION)
         env["ANDROID_NDK_HOME"] = str(ndk)
         env["ANDROID_NDK_ROOT"] = str(ndk)
+    if needs_legacy_ndk:
+        legacy_ndk = ndk_dir(options.ndk_legacy, LEGACY_NDK_VERSION)
         env["ANDROID_NDK_LEGACY_HOME"] = str(legacy_ndk)
-        if not env.get("ANDROID_HOME") and not env.get("ANDROID_SDK_ROOT"):
-            env["ANDROID_HOME"] = str(android_sdk())
+    if needs_build and not env.get("ANDROID_HOME") and not env.get("ANDROID_SDK_ROOT"):
+        explicit_ndks = (not needs_modern_ndk or bool(options.ndk)) and (
+            not needs_legacy_ndk or bool(options.ndk_legacy)
+        )
+        if not explicit_ndks:
+            try:
+                env["ANDROID_HOME"] = str(android_sdk())
+            except BuildError:
+                pass
     if any(kind not in ("clean", "sync-version") for _, kind, _, _ in parsed):
         print(f"optimization: {optimize.describe(settings)}", flush=True)
 

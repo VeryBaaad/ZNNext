@@ -26,8 +26,6 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use nix::unistd::{SysconfVar, sysconf};
-
 use crate::maps::{self, PROT_EXEC};
 use crate::sys::Pid;
 
@@ -176,7 +174,7 @@ pub fn is_daemon_alive(pid: Pid) -> bool {
         && !arguments.is_empty()
         && !arguments
             .iter()
-            .any(|arg| arg == "--ctl" || arg.starts_with("--ctl="))
+            .any(|arg| arg == "--ctl" || arg.starts_with("--ctl=") || arg == "--companion-helper")
 }
 
 /// The pid that currently traces `pid`, when that tracer is not us. This is the
@@ -184,16 +182,44 @@ pub fn is_daemon_alive(pid: Pid) -> bool {
 /// one tracer, and a loader that took it is by definition a foreign tracer.
 pub fn foreign_tracer(pid: Pid) -> Option<Pid> {
     let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    parse_foreign_tracer(&status, std::process::id() as Pid)
+}
+
+fn parse_foreign_tracer(status: &str, self_pid: Pid) -> Option<Pid> {
     let tracer = status
         .lines()
         .find_map(|line| line.strip_prefix("TracerPid:"))?
         .trim()
         .parse::<Pid>()
         .ok()?;
-    if tracer <= 1 || tracer == std::process::id() as Pid {
+    if tracer <= 0 || tracer == self_pid {
         return None;
     }
     Some(tracer)
+}
+
+pub fn tgid_of(tid: Pid) -> Option<Pid> {
+    let status = fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
+    parse_tgid(&status)
+}
+
+fn parse_tgid(status: &str) -> Option<Pid> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Tgid:"))?
+        .trim()
+        .parse::<Pid>()
+        .ok()
+}
+
+pub fn same_process(pid: Pid, expected_start_ticks: Option<u64>) -> bool {
+    if !is_alive(pid) {
+        return false;
+    }
+    match expected_start_ticks {
+        Some(expected) => start_time_ticks(pid) == Some(expected),
+        None => false,
+    }
 }
 
 /// The executable of a process, for reporting which foreign loader holds it.
@@ -212,20 +238,6 @@ pub fn is_single_threaded(pid: Pid) -> bool {
         == Some(1)
 }
 
-pub fn process_age_ms(pid: Pid) -> Option<u64> {
-    let starttime = start_time_ticks(pid)?;
-
-    let ticks_per_second = clock_ticks_per_second();
-    let uptime_seconds: f64 = fs::read_to_string("/proc/uptime")
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    let uptime_ticks = (uptime_seconds * ticks_per_second as f64) as u64;
-    Some(uptime_ticks.saturating_sub(starttime) * 1000 / ticks_per_second)
-}
-
 pub fn start_time_ticks(pid: Pid) -> Option<u64> {
     parse_start_time_ticks(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
@@ -239,16 +251,28 @@ fn parse_start_time_ticks(stat: &str) -> Option<u64> {
         .ok()
 }
 
-fn clock_ticks_per_second() -> u64 {
-    sysconf(SysconfVar::CLK_TCK)
-        .ok()
-        .flatten()
-        .filter(|ticks| *ticks > 0)
-        .map_or(100, |ticks| ticks as u64)
+fn daemon_sort_key(start_ticks: Option<u64>, pid: Pid) -> (u64, Pid) {
+    (start_ticks.unwrap_or(u64::MAX), pid)
+}
+
+fn select_earlier_daemon(
+    current: Option<(Option<u64>, Pid)>,
+    candidate_ticks: Option<u64>,
+    candidate_pid: Pid,
+) -> (Option<u64>, Pid) {
+    match current {
+        Some((cur_ticks, cur_pid))
+            if daemon_sort_key(cur_ticks, cur_pid)
+                <= daemon_sort_key(candidate_ticks, candidate_pid) =>
+        {
+            (cur_ticks, cur_pid)
+        }
+        _ => (candidate_ticks, candidate_pid),
+    }
 }
 
 pub fn find_daemon_pid() -> Option<Pid> {
-    let mut found: Option<Pid> = None;
+    let mut found: Option<(Option<u64>, Pid)> = None;
     for entry in fs::read_dir("/proc").ok()?.flatten() {
         let name = entry.file_name();
         let Ok(pid) = name.to_string_lossy().parse::<Pid>() else {
@@ -257,13 +281,30 @@ pub fn find_daemon_pid() -> Option<Pid> {
         if !is_daemon_alive(pid) {
             continue;
         }
-        found = Some(found.map_or(pid, |current| current.min(pid)));
+        found = Some(select_earlier_daemon(found, start_time_ticks(pid), pid));
     }
-    found
+    found.map(|(_, pid)| pid)
 }
 
 pub fn is_pre_exec_fork(exe: &str) -> bool {
     basename(exe) == "init"
+}
+
+pub fn is_binfmt_translator(exe: &str) -> bool {
+    let base = basename(exe);
+    base.starts_with("ndk_translation_program_runner_binfmt_misc") || base.starts_with("berberis")
+}
+
+pub fn is_loader_map_path(path: &str) -> bool {
+    path.contains("libzn_loader.so")
+        || path.contains("memfd:loader")
+        || path.contains("memfd:znn-loader")
+}
+
+pub fn has_loader_mapped(pid: Pid) -> bool {
+    maps::parse_for_pid(pid)
+        .iter()
+        .any(|entry| is_loader_map_path(&entry.path))
 }
 
 pub fn pc_in_exe_text(pid: Pid, exe: &str, pc: usize) -> bool {
@@ -280,7 +321,15 @@ pub fn pc_in_dynamic_linker(pid: Pid, pc: usize) -> bool {
 
 fn is_dynamic_linker(path: &str) -> bool {
     let path = path.strip_suffix(DELETED_SUFFIX).unwrap_or(path);
-    matches!(basename(path), "linker" | "linker64" | "ld-android.so")
+    matches!(
+        basename(path),
+        "linker"
+            | "linker64"
+            | "linker_hwasan64"
+            | "linker_asan64"
+            | "linker_asan"
+            | "ld-android.so"
+    )
 }
 
 pub fn read_file(path: &Path) -> Option<Vec<u8>> {
@@ -322,5 +371,44 @@ mod tests {
         let stat = "42 (a ) comm) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 98765 0";
         assert_eq!(parse_start_time_ticks(stat), Some(98765));
         assert_eq!(parse_start_time_ticks("garbage"), None);
+    }
+
+    #[test]
+    fn recognizes_init_as_foreign_tracer_and_parses_tgid() {
+        let status = "Name:\tapp_process64\nTgid:\t4321\nPid:\t4325\nTracerPid:\t1\n";
+        assert_eq!(parse_foreign_tracer(status, 999), Some(1));
+        assert_eq!(parse_foreign_tracer(status, 1), None);
+        assert_eq!(parse_tgid(status), Some(4321));
+        let untraced = "Name:\tapp_process64\nTgid:\t4321\nTracerPid:\t0\n";
+        assert_eq!(parse_foreign_tracer(untraced, 999), None);
+    }
+
+    #[test]
+    fn selects_earliest_daemon_across_pid_wraparound() {
+        let mut selected = None;
+        selected = Some(select_earlier_daemon(selected, Some(90_000), 250));
+        selected = Some(select_earlier_daemon(selected, Some(1_000), 31_000));
+        assert_eq!(selected, Some((Some(1_000), 31_000)));
+
+        let mut tie = None;
+        tie = Some(select_earlier_daemon(tie, Some(5_000), 500));
+        tie = Some(select_earlier_daemon(tie, Some(5_000), 400));
+        assert_eq!(tie, Some((Some(5_000), 400)));
+
+        let mut missing_ticks = None;
+        missing_ticks = Some(select_earlier_daemon(missing_ticks, None, 100));
+        missing_ticks = Some(select_earlier_daemon(missing_ticks, Some(80_000), 9_999));
+        assert_eq!(missing_ticks, Some((Some(80_000), 9_999)));
+    }
+
+    #[test]
+    fn recognizes_binfmt_translators() {
+        assert!(is_binfmt_translator(
+            "/system/bin/ndk_translation_program_runner_binfmt_misc_arm64"
+        ));
+        assert!(is_binfmt_translator(
+            "/system/bin/berberis_program_runner_binfmt_misc_riscv64"
+        ));
+        assert!(!is_binfmt_translator("/system/bin/app_process64"));
     }
 }

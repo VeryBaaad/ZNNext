@@ -45,14 +45,17 @@ use crate::sys::signal;
 /// Name of the argument that carries the control command, which may consume up
 /// to three values: the command itself plus the two `config-set` operands.
 const CTL_ARGUMENT: &str = "ctl";
+const COMPANION_HELPER_ARGUMENT: &str = "companion-helper";
+pub const COMPANION_HELPER_FLAG: &str = "--companion-helper";
 
 const CTL_VALUE_NAME: &str = "COMMAND";
 const MODULE_DIR_ARGUMENT: &str = "module-dir";
 
-/// How long `--ctl restart` waits for a running daemon to go away before it
-/// escalates, and after that before it reports a failure.
+/// How long `--ctl restart` / `--ctl exit` waits for a running daemon to go
+/// away before reporting a failure (600 * 25 ms = 15 s, exceeding the 10 s
+/// shutdown drain timeout and matching startup handoff wait).
 const STOP_INTERVAL: Duration = Duration::from_millis(25);
-const STOP_ATTEMPTS: u32 = 80;
+const STOP_ATTEMPTS: u32 = 600;
 
 const START_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -88,6 +91,17 @@ pub fn command() -> ClapCommand {
                        <value>, apply-zn [wait], start, restart, rescan or exit.",
                 ),
         )
+        .arg(
+            Arg::new(COMPANION_HELPER_ARGUMENT)
+                .long(COMPANION_HELPER_ARGUMENT)
+                .hide(true)
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with_all([MODULE_DIR_ARGUMENT, CTL_ARGUMENT]),
+        )
+}
+
+pub fn is_companion_helper(matches: &ArgMatches) -> bool {
+    matches.get_flag(COMPANION_HELPER_ARGUMENT)
 }
 
 /// The module directory to serve, when the caller named one.
@@ -110,7 +124,7 @@ pub fn ctl_main(arguments: &[String]) -> i32 {
         "rescan" => signal_daemon(signal::SIGHUP, |pid| {
             format!("daemon ({pid}) requested to rescan modules")
         }),
-        "exit" => signal_daemon(signal::SIGTERM, |pid| format!("daemon ({pid}) exited")),
+        "exit" => exit_daemon(),
         "start" => start_daemon(false),
         "restart" => start_daemon(true),
         "backends" if arguments.is_empty() => print_report(crate::backends::report()),
@@ -279,6 +293,23 @@ fn start_daemon(restart: bool) -> i32 {
         }
         Err(error) => {
             eprintln!("cannot start the daemon: {error}");
+            1
+        }
+    }
+}
+
+fn exit_daemon() -> i32 {
+    let Some(pid) = procfs::find_daemon_pid() else {
+        println!("daemon is not running");
+        return 1;
+    };
+    match stop_daemon(pid) {
+        Ok(()) => {
+            println!("daemon ({pid}) exited");
+            0
+        }
+        Err(error) => {
+            eprintln!("{error}");
             1
         }
     }

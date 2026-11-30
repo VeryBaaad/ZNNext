@@ -21,30 +21,74 @@
 
 #include "process/self.h"
 
-#include <limits.h>
-#include <string.h>
-#include <unistd.h>
+#include <atomic>
+
+#include "process/internal.h"
 
 namespace znn::process {
+namespace {
 
-std::string exePath() {
-  char buf[PATH_MAX];
-  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-  if (n <= 0) return {};
-  std::string p(buf, static_cast<size_t>(n));
-  constexpr char kDeleted[] = " (deleted)";
-  constexpr size_t kDeletedLen = sizeof(kDeleted) - 1;
-  if (p.size() > kDeletedLen &&
-      p.compare(p.size() - kDeletedLen, kDeletedLen, kDeleted) == 0) {
-    p.resize(p.size() - kDeletedLen);
-  }
-  return p;
+thread_local const void* t_hook_caller_owner = nullptr;
+std::atomic<const hook::backend::HostServices*> g_bound_host{nullptr};
+
+bool isValidHostServices(const hook::backend::HostServices* host) {
+  return host && host->abi_version == hook::backend::kBackendAbiVersion &&
+         host->make_code_pages_writable && host->apply_code_page_protection &&
+         host->find_memory_protection && host->query_executable_span &&
+         host->current_caller_owner && host->record_code_entry_bti &&
+         host->patch_got_slots && host->write_code_bytes &&
+         host->check_arm64_relocated_bti_safety;
 }
 
-std::string exeName() {
-  const std::string p = exePath();
-  const auto pos = p.rfind('/');
-  return pos == std::string::npos ? p : p.substr(pos + 1);
+}  // namespace
+
+namespace detail {
+
+const hook::backend::HostServices* activeHostServices() {
+  const auto* host = g_bound_host.load(std::memory_order_acquire);
+  return isValidHostServices(host) ? host : nullptr;
+}
+
+const void* localHookCallerOwner() { return t_hook_caller_owner; }
+
+}  // namespace detail
+
+void setCurrentHookCallerOwner(const void* owner) {
+  t_hook_caller_owner = owner;
+}
+
+const void* currentHookCallerOwner() {
+  if (const auto* host = detail::activeHostServices()) {
+    return host->current_caller_owner();
+  }
+  return t_hook_caller_owner;
+}
+
+void bindHostServices(const hook::backend::HostServices* host) {
+  if (host == hostServices() ||
+      (host && host->patch_got_slots == &patchGotSlots)) {
+    return;
+  }
+  if (host && !isValidHostServices(host)) {
+    return;
+  }
+  g_bound_host.store(host, std::memory_order_release);
+}
+
+const hook::backend::HostServices* hostServices() {
+  static const hook::backend::HostServices kServices = {
+      hook::backend::kBackendAbiVersion,
+      makeCodePagesWritable,
+      applyCodePageProtection,
+      findMemoryProtection,
+      queryExecutableSpan,
+      currentHookCallerOwner,
+      recordCodeEntryBti,
+      patchGotSlots,
+      writeCodeBytes,
+      checkArm64RelocatedBtiSafety,
+  };
+  return &kServices;
 }
 
 }  // namespace znn::process

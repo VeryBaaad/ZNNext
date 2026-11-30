@@ -29,7 +29,8 @@ namespace znn::ipc {
 constexpr uint8_t kChannelConnect = 1;
 
 constexpr int kChannelBacklog = 4;
-constexpr int kChannelAcceptTimeoutMs = 2000;
+constexpr int kChannelAcceptTimeoutMs = 5000;
+constexpr int kChannelSendTimeoutMs = 2000;
 
 int bindChannel(uint32_t nonce, uint32_t index);
 int connectCompanionChannel(uint32_t nonce, uint32_t index,

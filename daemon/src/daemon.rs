@@ -22,6 +22,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
+use std::os::fd::AsFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -44,10 +46,12 @@ pub const MODULE_ID: &str = "zygisknextsu";
 pub const VERSION: &str = env!("ZNN_VERSION");
 
 const SHUTDOWN_RELEASE_BUDGET_MS: u64 = 800;
+const SHUTDOWN_DRAIN_TIMEOUT_MS: u64 = 10_000;
 const PROC_IDLE_SLEEP_MS: u64 = 25;
 const STATE_POLL_INTERVAL_MS: u64 = 15;
-const HOT_UPDATE_START_PROBES: u32 = 20;
+const HOT_UPDATE_DRAIN_BUDGET_MS: u64 = 200;
 const HOT_UPDATE_RETRY_MS: u64 = 15_000;
+const PENDING_FORK_TTL_MS: u64 = 10_000;
 
 static RESCAN: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
@@ -60,7 +64,7 @@ pub enum Tracking {
     Late,
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ModeReason {
     KernelUnavailable,
@@ -68,6 +72,13 @@ pub enum ModeReason {
     OtherLoaderActive,
     SwitchDeferred,
     RestartRequired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoneExec {
+    pub exe: String,
+    pub recorded_ms: u64,
+    pub injected: bool,
 }
 
 impl Tracking {
@@ -90,6 +101,7 @@ pub struct Daemon {
     pub loader64: PathBuf,
     pub loader32: PathBuf,
     pub module_dir: PathBuf,
+    pub verified: crate::machikado::VerifiedModule,
     pub state: StateWriter,
     pub kernel: Option<crate::kernel::KernelTracker>,
     pub mode: Tracking,
@@ -98,7 +110,10 @@ pub struct Daemon {
     pub hot_update: bool,
     pub hot_update_checked: Option<(String, u64)>,
     pub tracees: HashMap<Pid, Tracee>,
+    pub pending_fork_children: HashMap<Pid, u64>,
+    pub recently_detached_children: HashMap<Pid, u64>,
     pub done: HashSet<Pid>,
+    pub done_exec: HashMap<Pid, DoneExec>,
     pub ignored: HashSet<Pid>,
     pub candidates: HashMap<Pid, Candidate>,
     pub yielded: HashSet<Pid>,
@@ -112,10 +127,17 @@ pub struct Daemon {
     pub last_zygisk_check_ms: u64,
     pub last_sweep_ms: u64,
     pub last_prop_update_ms: u64,
+    pub shutting_down: bool,
+    pub shutdown_deadline_ms: u64,
 }
 
 impl Daemon {
-    pub fn new(module_dir: PathBuf, handoff: Option<&[u8]>) -> Self {
+    pub fn new(
+        module_dir: PathBuf,
+        handoff: Option<&[u8]>,
+        verified: crate::machikado::VerifiedModule,
+    ) -> Self {
+        process::set_process_name("znnd");
         // Log before anything that can fail or block: a daemon that dies or
         // stalls during startup must not do so silently.
         logi!("ZNNext {VERSION} starting");
@@ -132,6 +154,7 @@ impl Daemon {
             loader64: module_dir.join("lib64").join("libzn_loader.so"),
             loader32: module_dir.join("lib").join("libzn_loader.so"),
             module_dir,
+            verified,
             state: StateWriter::default(),
             kernel: None,
             mode: Tracking::Ptrace,
@@ -140,7 +163,10 @@ impl Daemon {
             hot_update,
             hot_update_checked: None,
             tracees: HashMap::new(),
+            pending_fork_children: HashMap::new(),
+            recently_detached_children: HashMap::new(),
             done: HashSet::new(),
+            done_exec: HashMap::new(),
             ignored: HashSet::new(),
             candidates: HashMap::new(),
             yielded: HashSet::new(),
@@ -154,6 +180,8 @@ impl Daemon {
             last_zygisk_check_ms: 0,
             last_sweep_ms: 0,
             last_prop_update_ms: 0,
+            shutting_down: false,
+            shutdown_deadline_ms: 0,
         };
 
         daemon.system = system::collect();
@@ -188,24 +216,47 @@ impl Daemon {
 
         loop {
             if SHUTDOWN.swap(false, Ordering::SeqCst) {
-                logi!("shutting down: releasing the tracees we are holding");
-                let deadline = procfs::now_ms() + SHUTDOWN_RELEASE_BUDGET_MS;
-                while !self.release_tracees() {
-                    if procfs::now_ms() >= deadline {
-                        loge!(
-                            "cannot release every tracee; aborting shutdown to avoid leaving a trap instruction in a target"
+                if !self.shutting_down {
+                    self.shutting_down = true;
+                    self.shutdown_deadline_ms = procfs::now_ms() + SHUTDOWN_DRAIN_TIMEOUT_MS;
+                    logi!("shutting down: releasing the tracees we are holding");
+                }
+                let fast_deadline = procfs::now_ms() + SHUTDOWN_RELEASE_BUDGET_MS;
+                loop {
+                    self.reap_traces();
+                    if self.release_tracees() && self.all_injections_drained() {
+                        break;
+                    }
+                    if procfs::now_ms() >= fast_deadline {
+                        logi!(
+                            "shutdown: waiting for in-flight injection(s) to finish before exiting"
                         );
-                        self.state.dirty = true;
                         break;
                     }
                     thread::sleep(Duration::from_millis(25));
                 }
-                if self
-                    .tracees
-                    .values()
-                    .all(|tracee| tracee.state == State::Traced)
-                {
+            }
+            if self.shutting_down {
+                self.reap_traces();
+                if self.release_tracees() && self.all_injections_drained() {
                     break;
+                }
+                let now = procfs::now_ms();
+                if now >= self.shutdown_deadline_ms {
+                    loge!(
+                        "cannot drain every in-flight tracee within {} ms; aborting shutdown to avoid leaving a trap instruction in a target",
+                        SHUTDOWN_DRAIN_TIMEOUT_MS
+                    );
+                    self.shutting_down = false;
+                    self.shutdown_deadline_ms = 0;
+                    self.state.dirty = true;
+                } else {
+                    if now - last_query_poll_ms >= STATE_POLL_INTERVAL_MS {
+                        self.serve_state();
+                        last_query_poll_ms = now;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
             }
 
@@ -280,6 +331,10 @@ impl Daemon {
                     self.prune_deferred();
                 }
                 self.recheck.retain(|pid, _| procfs::is_alive(*pid));
+                self.pending_fork_children
+                    .retain(|_, seen_at| now.saturating_sub(*seen_at) < PENDING_FORK_TTL_MS);
+                self.recently_detached_children
+                    .retain(|_, seen_at| now.saturating_sub(*seen_at) < PENDING_FORK_TTL_MS);
                 self.maybe_hot_update();
             }
             if self.state.dirty
@@ -301,7 +356,35 @@ impl Daemon {
             });
         }
 
+        if self.state.dirty {
+            self.apply_prop_text();
+            self.state.dirty = false;
+        }
+        self.stop_kernel_tracker();
         process::exit_now(0)
+    }
+
+    pub(crate) fn mark_done(&mut self, pid: Pid, exe: &str, injected: bool) {
+        self.done.insert(pid);
+        self.done_exec.insert(
+            pid,
+            DoneExec {
+                exe: exe.to_owned(),
+                recorded_ms: procfs::now_ms(),
+                injected,
+            },
+        );
+    }
+
+    pub(crate) fn clear_done(&mut self, pid: Pid) {
+        self.done.remove(&pid);
+        self.done_exec.remove(&pid);
+    }
+
+    fn all_injections_drained(&self) -> bool {
+        self.tracees
+            .values()
+            .all(|tracee| tracee.state == State::Traced)
     }
 
     fn reload_settings(&mut self) {
@@ -309,17 +392,14 @@ impl Daemon {
     }
 
     fn maybe_hot_update(&mut self) {
-        if !self.hot_update {
+        if !self.hot_update || self.shutting_down || !self.all_injections_drained() {
             return;
         }
-        let Some(pending) = crate::update::pending() else {
+        let Some(update_dir) = crate::update::pending_dir() else {
             return;
         };
-        if crate::update::running_from(&pending.dir) {
-            return;
-        }
         let now = procfs::now_ms();
-        let fingerprint = crate::update::fingerprint(&pending.dir);
+        let fingerprint = crate::update::fingerprint(&update_dir);
         if let Some((checked, retry_at)) = &self.hot_update_checked
             && *checked == fingerprint
             && now < *retry_at
@@ -327,62 +407,152 @@ impl Daemon {
             return;
         }
 
-        if let Err(error) = crate::machikado::verify_module(&pending.dir) {
-            let first_attempt = self
-                .hot_update_checked
-                .as_ref()
-                .is_none_or(|(checked, _)| *checked != fingerprint);
-            if first_attempt {
-                logw!("hot update: refusing {}: {error}", pending.dir.display());
+        let verified = match crate::machikado::verify_module_open(&update_dir) {
+            Ok(verified) => verified,
+            Err(error) => {
+                let first_attempt = self
+                    .hot_update_checked
+                    .as_ref()
+                    .is_none_or(|(checked, _)| *checked != fingerprint);
+                if first_attempt {
+                    logw!("hot update: refusing {}: {error}", update_dir.display());
+                }
+                self.hot_update_checked = Some((fingerprint, now + HOT_UPDATE_RETRY_MS));
+                return;
             }
-            // when module is being install
+        };
+
+        let znnd_file =
+            match raw_fs::open_path_nofollow_components(verified.root_fd.as_fd(), "bin/znnd") {
+                Ok(file) => file,
+                Err(error) => {
+                    logw!(
+                        "hot update: cannot open verified bin/znnd in {}: {error}",
+                        update_dir.display()
+                    );
+                    self.hot_update_checked = Some((fingerprint, now + HOT_UPDATE_RETRY_MS));
+                    return;
+                }
+            };
+        drop(verified.root_fd);
+
+        if crate::update::running_from_file(&znnd_file) {
+            self.hot_update_checked = Some((fingerprint, u64::MAX));
+            return;
+        }
+        if !znnd_file
+            .metadata()
+            .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+        {
+            logw!(
+                "hot update: bin/znnd in {} is not executable",
+                update_dir.display()
+            );
             self.hot_update_checked = Some((fingerprint, now + HOT_UPDATE_RETRY_MS));
             return;
         }
 
-        let executable = crate::update::executable(&pending);
-        let state = match serde_json::to_vec(&self.state_report()) {
-            Ok(state) => state,
+        let handoff_stdin = match serde_json::to_vec(&self.state_report())
+            .map_err(io::Error::other)
+            .and_then(|bytes| crate::handoff::prepare_in_place(&bytes))
+        {
+            Ok(fd) => Some(fd),
             Err(error) => {
                 logw!("hot update: cannot prepare daemon state: {error}");
                 self.hot_update_checked = Some((fingerprint, now + HOT_UPDATE_RETRY_MS));
                 return;
             }
         };
-        self.hot_update_checked = Some((fingerprint, u64::MAX));
-        let pid = match process::spawn_detached(&executable, &pending.dir, Some(&state)) {
-            Ok(pid) => pid,
-            Err(error) => {
-                logw!("hot update: cannot start {}: {error}", executable.display());
-                self.hot_update_checked = None;
-                return;
-            }
-        };
 
-        let mut alive = false;
-        for _ in 0..HOT_UPDATE_START_PROBES {
-            if !procfs::is_daemon_alive(pid) {
+        if self.tracees.contains_key(&1) && !self.hand_over_init() {
+            logw!("hot update: cannot hand over init yet; deferring");
+            self.hot_update_checked = Some((fingerprint, procfs::now_ms() + HOT_UPDATE_RETRY_MS));
+            return;
+        }
+
+        self.shutting_down = true;
+        self.detach_all_traced();
+        self.reap_traces();
+        let drain_deadline = procfs::now_ms() + HOT_UPDATE_DRAIN_BUDGET_MS;
+        while !self.tracees.is_empty() {
+            self.reap_traces();
+            self.detach_all_traced();
+            let _ = self.release_tracees();
+            if self.tracees.is_empty() || procfs::now_ms() >= drain_deadline {
                 break;
             }
-            alive = true;
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(Duration::from_millis(5));
         }
-        if alive && procfs::is_daemon_alive(pid) {
-            logi!(
-                "hot update: staged version \"{}\" verified; started daemon ({pid}) from {}",
-                pending.version,
-                pending.dir.display()
+        self.reap_traces();
+        if !self.tracees.is_empty() {
+            logw!(
+                "hot update: {} tracee(s) still active after {} ms; deferring",
+                self.tracees.len(),
+                HOT_UPDATE_DRAIN_BUDGET_MS
             );
-            SHUTDOWN.store(true, Ordering::SeqCst);
-        } else {
-            logw!("hot update: the staged daemon ({pid}) exited during startup; staying up");
-            self.hot_update_checked = None;
+            self.shutting_down = false;
+            if self.mode == Tracking::Ptrace && !self.tracees.contains_key(&1) {
+                self.select_mode();
+            }
+            self.hot_update_checked = Some((fingerprint, procfs::now_ms() + HOT_UPDATE_RETRY_MS));
+            return;
         }
+
+        if self.state.dirty {
+            self.apply_prop_text();
+            self.state.dirty = false;
+        }
+        self.stop_kernel_tracker();
+        self.state.server = None;
+
+        let handoff_ready = match handoff_stdin {
+            Some(fd) => match process::install_as_stdin(fd) {
+                Ok(()) => true,
+                Err(error) => {
+                    logw!("hot update: cannot attach state handoff to stdin: {error}");
+                    process::redirect_stdin_null();
+                    false
+                }
+            },
+            None => false,
+        };
+
+        let staged_version = verified.version.as_deref().unwrap_or("unknown");
+        logi!(
+            "hot update: staged version \"{staged_version}\" verified; execing daemon from {}",
+            update_dir.display()
+        );
+
+        let argv0_path = update_dir.join("bin").join("znnd");
+        let env_override = [(crate::handoff::ENV, handoff_ready.then_some("1"))];
+        let error = process::exec_fd(
+            znnd_file.as_fd(),
+            argv0_path.as_os_str(),
+            &[update_dir.as_os_str()],
+            &env_override,
+        );
+
+        loge!(
+            "hot update: failed to exec staged znnd from {}: {error}; recovering",
+            update_dir.display()
+        );
+        process::redirect_stdin_null();
+        self.shutting_down = false;
+        self.hot_update_checked = Some((fingerprint, procfs::now_ms() + HOT_UPDATE_RETRY_MS));
+        self.open_state_socket();
+        self.select_mode();
     }
 
     fn check_loaders(&mut self) {
         let mut unreadable = 0;
+        let skip_absent_loader32 = cfg!(target_pointer_width = "64")
+            && !cfg!(target_arch = "riscv64")
+            && system::secondary_abi().is_none();
         for path in [&self.loader64, &self.loader32] {
+            if path == &self.loader32 && skip_absent_loader32 && !raw_fs::access(path, raw_fs::F_OK)
+            {
+                continue;
+            }
             if !raw_fs::access(path, raw_fs::R_OK) {
                 match fs::metadata(path) {
                     Ok(_) => loge!("loader {} not readable", path.display()),
@@ -421,7 +591,14 @@ impl Daemon {
             }
         }
 
-        for (path, is_64) in [(&self.loader64, true), (&self.loader32, false)] {
+        let expected_loaders = if cfg!(target_arch = "riscv64") {
+            [(&self.loader64, true), (&self.loader32, true)]
+        } else if cfg!(target_pointer_width = "32") {
+            [(&self.loader64, false), (&self.loader32, false)]
+        } else {
+            [(&self.loader64, true), (&self.loader32, false)]
+        };
+        for (path, is_64) in expected_loaders {
             let Some(header) = crate::elf::header_of_file(path) else {
                 continue;
             };
@@ -433,6 +610,31 @@ impl Daemon {
                     if is_64 { 64 } else { 32 }
                 );
                 self.state.status_reason = "loader architecture mismatch".to_owned();
+            }
+        }
+
+        for dir in [
+            self.module_dir.join("lib64").join("plugins"),
+            self.module_dir.join("lib").join("plugins"),
+        ] {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("so") {
+                    continue;
+                }
+                if let Some(align) = crate::elf::min_load_align(&path)
+                    && align < page_size
+                {
+                    loge!(
+                        "hook plugin {} is only {align}-byte aligned, but this device uses {page_size}-byte pages",
+                        path.display()
+                    );
+                    self.state.status_reason =
+                        format!("hook plugin not {} KB aligned", page_size / 1024);
+                }
             }
         }
     }

@@ -32,6 +32,9 @@ namespace znn::api {
 int pltHook(void* base, const char* symbol, void* hook, void** original);
 int inlineHook(void* target, void* addr, void** original);
 int inlineUnhook(void* target);
+void hookAtforkPrepare();
+void hookAtforkParent();
+void hookAtforkChild();
 
 // resolver api (v2+)
 ZnSymbolResolver* newSymbolResolver(const char* path, void* base);

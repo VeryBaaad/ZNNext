@@ -19,178 +19,313 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
+#include <pthread.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <And64InlineHook.hpp>
+#include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 
 #include "hook/backend.h"
+#include "hook/prologue_checks.h"
 #include "log.h"
-#include "utils/elf_util.h"
+#include "process/self.h"
 
-#if defined(__aarch64__)
-#include <And64InlineHook.hpp>
-#endif
+using ZnnA64MakeWritableFn = bool (*)(uintptr_t addr, size_t len,
+                                      int orig_prot);
+extern "C" void znn_a64_set_patch_context(bool active, uintptr_t target,
+                                          size_t len, int orig_prot,
+                                          ZnnA64MakeWritableFn make_writable,
+                                          void* trampoline, size_t tramp_len,
+                                          void** orig_out);
+extern "C" size_t znn_a64_last_mprotect_len();
 
 namespace znn::hook::backend {
-
-#if defined(__aarch64__)
-
 namespace {
 
-constexpr size_t kPatchWords = 5;
-constexpr size_t kPatchBytes = kPatchWords * sizeof(uint32_t);
-constexpr size_t kTrampolineBytes = 4096;
+constexpr size_t kPatchBytes = 20;
 
-struct HookRecord {
-  uint32_t backup[kPatchWords];
-  void* trampoline;
+struct HookIdentity {
+  dev_t dev = 0;
+  uint64_t inode = 0;
+  uint64_t map_offset = 0;
 };
 
-struct PatchRange {
-  uintptr_t begin;
-  size_t length;
-  int prot;
+std::once_flag g_atfork_once;
+pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
+std::map<uintptr_t, HookIdentity> g_hooked;
+thread_local bool t_rwx_denied = false;
+
+struct A64Lock {
+  A64Lock() { pthread_mutex_lock(&g_mutex); }
+  ~A64Lock() { pthread_mutex_unlock(&g_mutex); }
 };
 
-std::mutex g_mutex;
-std::map<uintptr_t, HookRecord> g_records;
+void a64AtforkPrepare() { pthread_mutex_lock(&g_mutex); }
+void a64AtforkParent() { pthread_mutex_unlock(&g_mutex); }
+void a64AtforkChild() { pthread_mutex_unlock(&g_mutex); }
 
-bool makePatchWritable(void* target, PatchRange* patch) {
-  const long page_size = sysconf(_SC_PAGESIZE);
-  if (page_size <= 0) return false;
-
-  const uintptr_t address = reinterpret_cast<uintptr_t>(target);
-  const uintptr_t align_mask = static_cast<uintptr_t>(page_size) - 1;
-  patch->begin = address & ~align_mask;
-  const uintptr_t end = (address + kPatchBytes + align_mask) & ~align_mask;
-  patch->length = end - patch->begin;
-  patch->prot = PROT_READ | PROT_EXEC;
-  for (const auto& mapping : znn::parseMaps("self")) {
-    if (address < mapping.start || address >= mapping.end) continue;
-    patch->prot = 0;
-    if (mapping.perms & PROT_READ) patch->prot |= PROT_READ;
-    if (mapping.perms & PROT_WRITE) patch->prot |= PROT_WRITE;
-    if (mapping.perms & PROT_EXEC) patch->prot |= PROT_EXEC;
-    break;
+bool captureCodeIdentity(uintptr_t code_addr, HookIdentity* out) {
+  const auto maps = process::parseMaps("self");
+  for (const auto& m : maps) {
+    if (code_addr >= m.start && code_addr < m.end) {
+      out->dev = m.dev;
+      out->inode = m.inode;
+      out->map_offset = m.offset + static_cast<uint64_t>(code_addr - m.start);
+      return true;
+    }
   }
-  return mprotect(reinterpret_cast<void*>(patch->begin), patch->length,
-                  patch->prot | PROT_WRITE) == 0;
+  return false;
 }
 
-void restorePatchProtection(const PatchRange& patch) {
-  if (mprotect(reinterpret_cast<void*>(patch.begin), patch.length,
-               patch.prot) != 0) {
-    LOGE("inlineHook: cannot restore protection at %p",
-         reinterpret_cast<void*>(patch.begin));
+bool makeA64TargetWritable(uintptr_t addr, size_t len, int orig_prot) {
+  // Never drop PROT_EXEC via keep_exec=false (which strands file-backed COW
+  // pages rw-p under SELinux FILE__EXECMOD). If RWX mprotect is denied, record
+  // t_rwx_denied so and64inlinehookHook applies the finalized patch via
+  // process::writeCodeBytes after A64HookFunctionV finishes trampoline setup.
+  if (process::makeCodePagesWritable(addr, len, orig_prot, true)) {
+    return true;
+  }
+  t_rwx_denied = true;
+  return false;
+}
+
+void restoreTargetProtection(uintptr_t addr, size_t span, int prot,
+                             bool is_unhook, bool release_writer) {
+  if (!process::applyCodePageProtection(addr, span, prot, is_unhook,
+                                        release_writer)) {
+    LOGW("and64inlinehook: cannot restore protection at %p",
+         reinterpret_cast<void*>(addr));
   }
 }
 
-void flushPatch(void* target) {
-  __builtin___clear_cache(reinterpret_cast<char*>(target),
-                          reinterpret_cast<char*>(target) + kPatchBytes);
+size_t computeA64PatchBytes(uintptr_t sym_addr, uintptr_t repl_addr) {
+  constexpr int64_t kB26HalfMask = static_cast<int64_t>(0x03ffffffu >> 1);
+  const int64_t pc_offset =
+      (static_cast<int64_t>(repl_addr) - static_cast<int64_t>(sym_addr)) >> 2;
+  if (llabs(pc_offset) < kB26HalfMask) {
+    return 4u;
+  }
+  return ((sym_addr + 8u) & 7u) != 0u ? 20u : 16u;
 }
 
-}  // namespace
+size_t buildA64FallbackPatch(uintptr_t sym_addr, uintptr_t repl_addr,
+                             uint8_t out_patch[kPatchBytes]) {
+  constexpr uint32_t kMask26 = 0x03ffffffu;
+  constexpr int64_t kB26HalfMask = static_cast<int64_t>(kMask26 >> 1);
+  const int64_t pc_offset =
+      (static_cast<int64_t>(repl_addr) - static_cast<int64_t>(sym_addr)) >> 2;
+  if (llabs(pc_offset) < kB26HalfMask) {
+    const uint32_t b_insn =
+        0x14000000u | (static_cast<uint32_t>(pc_offset) & kMask26);
+    memcpy(out_patch, &b_insn, sizeof(b_insn));
+    return sizeof(b_insn);
+  }
+  size_t off = 0;
+  if (((sym_addr + 8u) & 7u) != 0u) {
+    const uint32_t nop = 0xd503201fu;
+    memcpy(out_patch + off, &nop, sizeof(nop));
+    off += sizeof(nop);
+  }
+  const uint32_t ldr_x17 = 0x58000051u;
+  const uint32_t br_x17 = 0xd61f0220u;
+  const uint64_t repl_u64 = static_cast<uint64_t>(repl_addr);
+  memcpy(out_patch + off, &ldr_x17, sizeof(ldr_x17));
+  off += sizeof(ldr_x17);
+  memcpy(out_patch + off, &br_x17, sizeof(br_x17));
+  off += sizeof(br_x17);
+  memcpy(out_patch + off, &repl_u64, sizeof(repl_u64));
+  off += sizeof(repl_u64);
+  return off;
+}
 
 bool and64inlinehookInit() {
   const long page_size = sysconf(_SC_PAGESIZE);
   if (page_size <= 0) return false;
   if (page_size > 4096) {
     LOGE(
-        "and64inlinehook: its upstream 4 KB page alignment is invalid with "
+        "and64inlinehook: upstream 4 KB page alignment is invalid with "
         "%ld-byte pages",
         page_size);
     return false;
   }
+  if (!process::probeAnonymousExecmem()) {
+    LOGE("and64inlinehook: anonymous executable memory is denied by SELinux");
+    return false;
+  }
+  std::call_once(g_atfork_once, [] {
+    pthread_atfork(a64AtforkPrepare, a64AtforkParent, a64AtforkChild);
+  });
+  return true;
+}
+
+bool isSafeArm64Prologue(uintptr_t code_addr, size_t expected_patch_bytes) {
+  const auto* words = reinterpret_cast<const uint32_t*>(code_addr);
+  for (size_t i = 0; i < 5; ++i) {
+    const uint32_t w = words[i];
+    if (prologue::isArm64InsnTouchingGpr(w, 17u)) return false;
+    if (prologue::isArm64Trap(w) || prologue::isArm64BcCond(w)) return false;
+    // Reject early RET / RETAA / RETAB, unconditional B, or
+    // BR/BRAAZ/BRABZ/BRAA/BRAB before end of 20-byte patch window.
+    if (i < 4 && prologue::isArm64EarlyTerminatorOrTrap(w)) {
+      return false;
+    }
+    // Reject LDRSW literal (relocated as 32-bit unsigned LDR upstream).
+    if ((w & 0xFF000000u) == 0x98000000u) {
+      return false;
+    }
+    // Reject both ADR and ADRP (upstream ADR relocation corrupts Rd/immlo for
+    // non-4-byte offsets and ADRP fails across 4 GiB / page boundaries).
+    if ((w & 0x1F000000u) == 0x10000000u) {
+      return false;
+    }
+  }
+  if (!process::checkArm64RelocatedBtiSafety(code_addr, 20u)) {
+    return false;
+  }
+  if (expected_patch_bytes != 20u &&
+      !process::checkArm64RelocatedBtiSafety(code_addr, expected_patch_bytes)) {
+    return false;
+  }
   return true;
 }
 
 bool and64inlinehookHook(void* target, void* replacement, void** original) {
+  if (!target || !replacement) return false;
   if (!and64inlinehookInit()) return false;
-  std::lock_guard<std::mutex> lk(g_mutex);
-  const uintptr_t key = reinterpret_cast<uintptr_t>(target);
 
-  if (g_records.find(key) != g_records.end()) {
-    LOGE("inlineHook %p failed: already hooked", target);
+  const uintptr_t key = reinterpret_cast<uintptr_t>(target);
+  if ((key & 3u) != 0) {
+    LOGE("and64inlinehook: target %p is not 4-byte aligned", target);
     return false;
   }
 
-  void* trampoline =
-      mmap(nullptr, kTrampolineBytes, PROT_READ | PROT_WRITE | PROT_EXEC,
-           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  const long page_size = sysconf(_SC_PAGESIZE);
+  if (page_size <= 0) return false;
+  const size_t tramp_bytes = static_cast<size_t>(page_size);
+
+  A64Lock lk;
+  int orig_prot = 0;
+  bool exec = false;
+  if (!process::findMemoryProtection(key, kPatchBytes, &orig_prot, &exec) ||
+      !exec) {
+    LOGE("and64inlinehook: target %p is not mapped executable", target);
+    return false;
+  }
+
+  HookIdentity live_id{};
+  if (!captureCodeIdentity(key, &live_id)) return false;
+
+  const auto existing = g_hooked.find(key);
+  if (existing != g_hooked.end()) {
+    if (existing->second.dev == live_id.dev &&
+        existing->second.inode == live_id.inode &&
+        existing->second.map_offset == live_id.map_offset) {
+      LOGE("and64inlinehook: inlineHook %p failed: already hooked", target);
+      return false;
+    }
+    g_hooked.erase(existing);
+  }
+
+  const size_t expected_patch_bytes =
+      computeA64PatchBytes(key, reinterpret_cast<uintptr_t>(replacement));
+  if (!isSafeArm64Prologue(key, expected_patch_bytes)) {
+    LOGE("and64inlinehook: prologue at %p is unsupported", target);
+    return false;
+  }
+
+  void* trampoline = mmap(nullptr, tramp_bytes, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (trampoline == MAP_FAILED) {
-    LOGE("inlineHook %p failed: no trampoline memory", target);
-    return false;
-  }
-  PatchRange patch{};
-  if (!makePatchWritable(target, &patch)) {
-    munmap(trampoline, kTrampolineBytes);
-    LOGE("inlineHook %p failed: the target is not writable", target);
+    LOGE("and64inlinehook: inlineHook %p failed: no trampoline memory", target);
     return false;
   }
 
-  HookRecord record{};
-  memcpy(record.backup, target, kPatchBytes);
-  record.trampoline = trampoline;
-
-  if (A64HookFunctionV(target, replacement, trampoline, kTrampolineBytes) ==
-      nullptr) {
-    memcpy(target, record.backup, kPatchBytes);
-    flushPatch(target);
-    restorePatchProtection(patch);
-    munmap(trampoline, kTrampolineBytes);
-    LOGE("inlineHook %p failed", target);
+  if (mprotect(trampoline, tramp_bytes, PROT_READ | PROT_EXEC) != 0 ||
+      mprotect(trampoline, tramp_bytes, PROT_READ | PROT_WRITE) != 0) {
+    munmap(trampoline, tramp_bytes);
+    LOGE("and64inlinehook: inlineHook %p failed: cannot make trampoline RX",
+         target);
     return false;
   }
-  restorePatchProtection(patch);
 
-  g_records.emplace(key, record);
-  if (original) *original = trampoline;
+  (void)process::recordCodeEntryBti(key);
+
+  void* const prior_orig =
+      original ? __atomic_load_n(original, __ATOMIC_ACQUIRE) : nullptr;
+
+  t_rwx_denied = false;
+  znn_a64_set_patch_context(true, key, expected_patch_bytes, orig_prot,
+                            makeA64TargetWritable, trampoline, tramp_bytes,
+                            original);
+  void* result = A64HookFunctionV(target, replacement, trampoline, tramp_bytes);
+  znn_a64_set_patch_context(false, 0, 0, orig_prot, nullptr, nullptr, 0,
+                            nullptr);
+  const bool rwx_denied = t_rwx_denied;
+  t_rwx_denied = false;
+
+  if (result == nullptr && rwx_denied) {
+    int tramp_prot = 0;
+    bool tramp_exec = false;
+    const bool tramp_ready =
+        process::findMemoryProtection(reinterpret_cast<uintptr_t>(trampoline),
+                                      tramp_bytes, &tramp_prot, &tramp_exec) &&
+        tramp_exec;
+    uint8_t patch_buf[kPatchBytes]{};
+    const size_t fallback_len = buildA64FallbackPatch(
+        key, reinterpret_cast<uintptr_t>(replacement), patch_buf);
+    if (tramp_ready && fallback_len > 0) {
+      if (original) __atomic_store_n(original, trampoline, __ATOMIC_RELEASE);
+      if (process::writeCodeBytes(key, patch_buf, fallback_len, orig_prot,
+                                  false)) {
+        g_hooked[key] = live_id;
+        return true;
+      }
+      if (original) __atomic_store_n(original, prior_orig, __ATOMIC_RELEASE);
+    }
+  }
+
+  const size_t mprotected_len = znn_a64_last_mprotect_len();
+  if (result == nullptr) {
+    if (mprotected_len > 0) {
+      restoreTargetProtection(key, mprotected_len, orig_prot, true, true);
+    }
+    if (original) __atomic_store_n(original, prior_orig, __ATOMIC_RELEASE);
+    munmap(trampoline, tramp_bytes);
+    LOGE("and64inlinehook: inlineHook %p failed", target);
+    return false;
+  }
+  if (mprotected_len > 0) {
+    restoreTargetProtection(key, mprotected_len, orig_prot, false, true);
+  } else {
+    restoreTargetProtection(key, expected_patch_bytes, orig_prot, false, false);
+  }
+
+  if (original) __atomic_store_n(original, result, __ATOMIC_RELEASE);
+  g_hooked[key] = live_id;
   return true;
 }
 
 bool and64inlinehookUnhook(void* target) {
-  std::lock_guard<std::mutex> lk(g_mutex);
-  const uintptr_t key = reinterpret_cast<uintptr_t>(target);
-
-  const auto it = g_records.find(key);
-  if (it == g_records.end()) {
-    LOGE("inlineUnhook %p failed: not hooked", target);
-    return false;
-  }
-  PatchRange patch{};
-  if (!makePatchWritable(target, &patch)) {
-    LOGE("inlineUnhook %p failed: the target is not writable", target);
-    return false;
-  }
-
-  memcpy(target, it->second.backup, kPatchBytes);
-  flushPatch(target);
-  restorePatchProtection(patch);
-  munmap(it->second.trampoline, kTrampolineBytes);
-  g_records.erase(it);
-  return true;
-}
-
-#else
-
-bool and64inlinehookInit() { return false; }
-
-bool and64inlinehookHook(void* target, void* replacement, void** original) {
-  (void)target;
-  (void)replacement;
-  (void)original;
+  LOGW("and64inlinehook: inlineUnhook %p is not supported by And64InlineHook",
+       target);
   return false;
 }
 
-bool and64inlinehookUnhook(void* target) {
-  (void)target;
-  return false;
-}
+const InlineBackendVtable kAnd64InlineHookVtable = {
+    kBackendAbiVersion,  kCapRequiresSingleThread, "and64inlinehook",
+    and64inlinehookInit, and64inlinehookHook,      and64inlinehookUnhook,
+};
 
-#endif
-
+}  // namespace
 }  // namespace znn::hook::backend
+
+extern "C" __attribute__((visibility("default")))
+const znn::hook::backend::InlineBackendVtable*
+znn_inline_backend_query() {
+  return &znn::hook::backend::kAnd64InlineHookVtable;
+}

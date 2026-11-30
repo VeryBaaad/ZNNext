@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -42,31 +43,34 @@ def toolchain(ndk):
     binaries = ndk / "toolchains" / "llvm" / "prebuilt" / znn.host_tag() / "bin"
     if not binaries.is_dir():
         raise znn.BuildError(f"NDK toolchain directory not found: {binaries}")
-    candidates = sorted(
-        (
-            path
-            for path in binaries.glob("aarch64-linux-android*-clang")
-            if path.is_file()
-            and path.name.removeprefix("aarch64-linux-android")
-            .removesuffix("-clang")
-            .isdigit()
-        ),
-        key=lambda path: path.name,
-    )
-    if not candidates:
+    suffixes = (".exe", ".cmd", "") if sys.platform == "win32" else ("",)
+    scored = []
+    for rank, suffix in enumerate(suffixes):
+        for path in binaries.glob(f"aarch64-linux-android*-clang{suffix}"):
+            if not path.is_file():
+                continue
+            api_str = path.name.removeprefix(
+                "aarch64-linux-android"
+            ).removesuffix(f"-clang{suffix}")
+            if api_str.isdigit():
+                scored.append((int(api_str), rank, path))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    if not scored:
         raise znn.BuildError(f"no aarch64-linux-android<api>-clang in {binaries}")
     clang = next(
-        (
-            path
-            for path in candidates
-            if path.name == "aarch64-linux-android26-clang"
-        ),
-        candidates[0],
+        (path for api, _, path in scored if api == 26),
+        scored[0][2],
     )
-    linker = binaries / "ld.lld"
-    if not linker.is_file():
-        linker = binaries / "aarch64-linux-android-ld"
-    if not linker.is_file():
+    linker_names = (
+        ("ld.lld.exe", "aarch64-linux-android-ld.exe", "ld.lld", "aarch64-linux-android-ld")
+        if sys.platform == "win32"
+        else ("ld.lld", "aarch64-linux-android-ld")
+    )
+    linker = next(
+        (binaries / name for name in linker_names if (binaries / name).is_file()),
+        None,
+    )
+    if linker is None:
         raise znn.BuildError(f"no aarch64 linker in {binaries}")
     return clang, linker
 
@@ -140,6 +144,16 @@ def parse_arguments(argv):
 def main(argv=None):
     options = parse_arguments(argv)
     if options.no_kpm:
+        out = znn.kpm_output(options.variant)
+        if out.is_symlink() or out.is_file():
+            out.unlink()
+        elif out.is_dir():
+            for stale in (out / "znn.kpm", out / "znn.o"):
+                stale.unlink(missing_ok=True)
+            shutil.rmtree(out, ignore_errors=True)
+        stale_obj = out.with_suffix(".o")
+        if stale_obj.is_symlink() or stale_obj.is_file():
+            stale_obj.unlink()
         print(f"kpm ({options.variant}): disabled", flush=True)
         return 0
     ndk = znn.ndk_dir(options.ndk)

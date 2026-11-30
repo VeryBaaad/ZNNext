@@ -1,0 +1,854 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later AND LicenseRef-DCLPL-2.0
+ *
+ * This file is part of ZNNext.
+ *
+ * ZNNext is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * ZNNext is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
+ */
+
+use std::path::Path;
+
+use crate::arch::Regs;
+use crate::config;
+use crate::daemon::Daemon;
+use crate::elf;
+use crate::log::{loge, logi, logw};
+use crate::maps;
+use crate::plan::{self, Plan, PlanModule};
+use crate::procfs;
+use crate::ptrace_ops::{read_c_string, read_registers, setup_call, write_memory, write_registers};
+use crate::sys;
+use crate::sys::Pid;
+use crate::sys::page;
+use crate::sys::ptrace;
+use crate::targets;
+
+use super::{
+    FilePurpose, PlanEngines, PluginSlot, Progress, StagedPlugin, State, Tracee, release_tracee,
+};
+
+const STACK_MASK: usize = !0xF;
+const STACK_SCRATCH: usize = 0x90;
+const ANDROID_DLEXT_USE_LIBRARY_FD: u64 = 0x10;
+const ANDROID_DLEXT_USE_NAMESPACE: u64 = 0x200;
+const RTLD_NOW: usize = 2;
+
+impl Daemon {
+    pub(super) fn start_file(
+        &mut self,
+        pid: Pid,
+        tracee: &mut Tracee,
+        purpose: FilePurpose,
+        regs: Regs,
+    ) -> bool {
+        if purpose == FilePurpose::Loader && tracee.content.is_empty() {
+            let Some(content) = self.verified.loader_content(tracee.arch.is_64()) else {
+                loge!("cannot read the loader");
+                return false;
+            };
+            tracee.content = content.to_vec();
+        }
+
+        tracee.file_purpose = purpose;
+        tracee.file_fd = -1;
+        let name = match purpose {
+            FilePurpose::Loader => "znn-loader".to_owned(),
+            FilePurpose::Plugin => tracee.plugins[tracee.plugin_index].soname.clone(),
+            FilePurpose::Module => format!("znn-module-{}", tracee.module_index),
+        };
+        tracee.file_name = name.into_bytes();
+        tracee.file_name.push(0);
+
+        self.start_memfd(pid, tracee, regs)
+    }
+
+    fn start_memfd(&self, pid: Pid, tracee: &mut Tracee, mut regs: Regs) -> bool {
+        if tracee.syscall_address == 0 {
+            let Some(syscall_address) = resolve_syscall(pid) else {
+                loge!("failed to resolve syscall for pid {pid}");
+                return false;
+            };
+            tracee.syscall_address = syscall_address;
+        }
+        let syscall_address = tracee.syscall_address;
+        let Some(name_address) = push_bytes(pid, &mut regs, &tracee.file_name) else {
+            loge!("failed to write the memfd name below the stack for pid {pid}");
+            return false;
+        };
+        let arguments = [
+            tracee.arch.memfd_create_number() as usize,
+            name_address,
+            sys::memfd::MFD_CLOEXEC as usize,
+        ];
+        self.arm_call(pid, tracee, &mut regs, syscall_address, &arguments)
+    }
+
+    fn arm_call(
+        &self,
+        pid: Pid,
+        tracee: &mut Tracee,
+        regs: &mut Regs,
+        function: usize,
+        arguments: &[usize],
+    ) -> bool {
+        if !setup_call(pid, regs, function, tracee.return_address(), arguments) {
+            return false;
+        }
+        tracee.state = State::File;
+        write_registers(pid, regs)
+    }
+
+    pub(super) fn trap_file(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        let Ok(regs) = read_registers(pid, tracee.arch) else {
+            return self.abort(pid, tracee, "failed to get regs after memfd_create");
+        };
+
+        let fd = regs.return_value() as i32;
+        if fd < 0 {
+            let purpose = match tracee.file_purpose {
+                FilePurpose::Loader => "the loader",
+                FilePurpose::Plugin => "a hook plugin library",
+                FilePurpose::Module => "a module library",
+            };
+            let reason = format!("memfd_create failed while preparing {purpose}");
+            loge!("pid {pid}: {reason} (return value {fd})");
+            return self.give_up(pid, tracee, &reason);
+        }
+
+        tracee.file_fd = fd;
+        tracee.remote_fds.push(fd);
+        self.file_ready(pid, tracee, regs)
+    }
+
+    fn file_ready(&mut self, pid: Pid, tracee: &mut Tracee, regs: Regs) -> Progress {
+        let fd = tracee.file_fd;
+
+        match tracee.file_purpose {
+            FilePurpose::Loader => {
+                let content = page::pad(&tracee.content);
+                if !procfs::write_to_target_fd(pid, fd, &content) {
+                    return self.abort(pid, tracee, "cannot fill the loader image");
+                }
+                tracee.loader_fd = fd;
+                tracee.loader_namespace = 0;
+                if tracee.exe.starts_with("/apex/")
+                    && let Some(get_ns_address) = resolve_get_exported_namespace(pid)
+                {
+                    return self.start_resolve_namespace(pid, tracee, regs, get_ns_address);
+                }
+                self.start_dlopen(pid, tracee, regs, fd)
+            }
+            FilePurpose::Plugin => {
+                let content = page::pad(&tracee.module_content);
+                if !procfs::write_to_target_fd(pid, fd, &content) {
+                    return self.abort(pid, tracee, "cannot fill a hook plugin library");
+                }
+                let plugin = &tracee.plugins[tracee.plugin_index];
+                logi!(
+                    "pid {pid}: {} handed over as fd {fd} ({} bytes, padded to {} pages)",
+                    plugin.soname,
+                    tracee.module_content.len(),
+                    content.len() / page::size() as usize
+                );
+                match plugin.slot {
+                    PluginSlot::InlinePrimary => tracee.plan_engines.inline_fd = fd,
+                    PluginSlot::InlineFallback => tracee.plan_engines.inline_fallback_fd = fd,
+                    PluginSlot::PltPrimary => tracee.plan_engines.plt_fd = fd,
+                    PluginSlot::PltFallback => tracee.plan_engines.plt_fallback_fd = fd,
+                }
+                tracee.plugin_index += 1;
+                self.pump_plugins(pid, tracee)
+            }
+            FilePurpose::Module => {
+                let content = page::pad(&tracee.module_content);
+                if !procfs::write_to_target_fd(pid, fd, &content) {
+                    return self.abort(pid, tracee, "cannot fill a module library");
+                }
+                let module = tracee.module_index;
+                logi!(
+                    "pid {pid}: {} handed over as fd {fd} ({} bytes, padded to {} pages)",
+                    tracee.modules[module].path,
+                    tracee.module_content.len(),
+                    content.len() / page::size() as usize
+                );
+                tracee.modules[module].fd = fd;
+                tracee.module_index += 1;
+                self.pump_modules(pid, tracee)
+            }
+        }
+    }
+
+    fn start_resolve_namespace(
+        &mut self,
+        pid: Pid,
+        tracee: &mut Tracee,
+        mut regs: Regs,
+        get_ns_address: usize,
+    ) -> Progress {
+        let Some(name_address) = push_bytes(pid, &mut regs, b"system\0") else {
+            logw!(
+                "pid {pid}: cannot write namespace name; loading {} in default namespace",
+                tracee.loader
+            );
+            return self.start_dlopen(pid, tracee, regs, tracee.loader_fd);
+        };
+        if !setup_call(
+            pid,
+            &mut regs,
+            get_ns_address,
+            tracee.return_address(),
+            &[name_address],
+        ) || !write_registers(pid, &regs)
+        {
+            logw!(
+                "pid {pid}: cannot resolve exported system namespace; loading {} in default namespace",
+                tracee.loader
+            );
+            return self.start_dlopen(pid, tracee, regs, tracee.loader_fd);
+        }
+        tracee.state = State::Namespace;
+        ptrace::cont(pid, None);
+        Progress::Tracing
+    }
+
+    pub(super) fn trap_after_namespace(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        let regs = match read_registers(pid, tracee.arch) {
+            Ok(regs) => regs,
+            Err(_) => {
+                release_tracee(pid, tracee);
+                ptrace::detach(pid, tracee.resume_signal);
+                self.detach_traced_siblings(pid);
+                return Progress::Finished;
+            }
+        };
+        let ns = regs.return_value();
+        tracee.loader_namespace = ns;
+        if ns != 0 {
+            logi!(
+                "pid {pid}: resolved exported system linker namespace {ns:#x} for {}",
+                tracee.exe
+            );
+        }
+        self.start_dlopen(pid, tracee, regs, tracee.loader_fd)
+    }
+
+    fn start_dlopen(&mut self, pid: Pid, tracee: &mut Tracee, mut regs: Regs, fd: i32) -> Progress {
+        let Some(dlopen_address) = resolve_dlopen_ext(pid) else {
+            return self.abort(pid, tracee, "cannot resolve android_dlopen_ext");
+        };
+
+        let mut extinfo = [0u8; 48];
+        let mut flags = ANDROID_DLEXT_USE_LIBRARY_FD;
+        if tracee.loader_namespace != 0 {
+            flags |= ANDROID_DLEXT_USE_NAMESPACE;
+            if tracee.arch.is_64() {
+                extinfo[40..48].copy_from_slice(&(tracee.loader_namespace as u64).to_ne_bytes());
+            } else {
+                extinfo[32..36].copy_from_slice(&(tracee.loader_namespace as u32).to_ne_bytes());
+            }
+        }
+        extinfo[..8].copy_from_slice(&flags.to_ne_bytes());
+        let library_fd_offset = if tracee.arch.is_64() { 28 } else { 20 };
+        extinfo[library_fd_offset..library_fd_offset + 4].copy_from_slice(&fd.to_ne_bytes());
+
+        let name = b"libzn_loader.so\0";
+        let name_size = (name.len() + 7) & !7;
+        let stack = regs
+            .sp()
+            .wrapping_sub(name_size + extinfo.len() + STACK_SCRATCH)
+            & STACK_MASK;
+        let name_address = stack;
+        let extinfo_address = stack + name_size;
+        if !write_memory(pid, name_address, name) || !write_memory(pid, extinfo_address, &extinfo) {
+            return self.abort(pid, tracee, "cannot write dlopen args");
+        }
+        regs.set_sp(stack);
+
+        let arguments = [name_address, RTLD_NOW, extinfo_address, tracee.entry];
+        if !setup_call(
+            pid,
+            &mut regs,
+            dlopen_address,
+            tracee.return_address(),
+            &arguments,
+        ) || !write_registers(pid, &regs)
+        {
+            return self.abort(pid, tracee, "cannot setup android_dlopen_ext");
+        }
+
+        tracee.state = State::Dlopen;
+        ptrace::cont(pid, None);
+        Progress::Tracing
+    }
+
+    fn rewind_loader_and_dlopen(
+        &mut self,
+        pid: Pid,
+        tracee: &mut Tracee,
+        mut regs: Regs,
+    ) -> Progress {
+        if let Some(lseek_address) = resolve_symbol(pid, "libc.so", "lseek") {
+            let arguments = [tracee.loader_fd as usize, 0, libc::SEEK_SET as usize];
+            if setup_call(
+                pid,
+                &mut regs,
+                lseek_address,
+                tracee.return_address(),
+                &arguments,
+            ) && write_registers(pid, &regs)
+            {
+                tracee.state = State::Rewind;
+                ptrace::cont(pid, None);
+                return Progress::Tracing;
+            }
+        }
+        self.start_dlopen(pid, tracee, regs, tracee.loader_fd)
+    }
+
+    pub(super) fn trap_after_rewind(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        let regs = match read_registers(pid, tracee.arch) {
+            Ok(regs) => regs,
+            Err(_) => {
+                release_tracee(pid, tracee);
+                ptrace::detach(pid, tracee.resume_signal);
+                self.detach_traced_siblings(pid);
+                return Progress::Finished;
+            }
+        };
+        self.start_dlopen(pid, tracee, regs, tracee.loader_fd)
+    }
+
+    pub(super) fn trap_after_dlopen(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        let regs = match read_registers(pid, tracee.arch) {
+            Ok(regs) => regs,
+            Err(_) => {
+                release_tracee(pid, tracee);
+                ptrace::detach(pid, tracee.resume_signal);
+                self.detach_traced_siblings(pid);
+                return Progress::Finished;
+            }
+        };
+
+        let handle = regs.return_value();
+        if handle == 0 {
+            if tracee.loader_namespace != 0 {
+                logw!(
+                    "dlopen({}) in exported system namespace failed for pid {pid}; retrying in default namespace",
+                    tracee.loader
+                );
+                tracee.loader_namespace = 0;
+                return self.rewind_loader_and_dlopen(pid, tracee, regs);
+            }
+            let Some(dlerror_address) = resolve_dlerror(pid) else {
+                loge!(
+                    "dlopen({}) failed for pid {pid} (cannot resolve/call dlerror)",
+                    tracee.loader
+                );
+                return self.give_up(pid, tracee, "dlopen failed (cannot resolve dlerror)");
+            };
+            let mut regs = regs;
+            if !setup_call(
+                pid,
+                &mut regs,
+                dlerror_address,
+                tracee.return_address(),
+                &[],
+            ) {
+                loge!(
+                    "dlopen({}) failed for pid {pid} (cannot resolve/call dlerror)",
+                    tracee.loader
+                );
+                return self.give_up(pid, tracee, "dlopen failed (cannot resolve dlerror)");
+            }
+            if !write_registers(pid, &regs) {
+                return self.give_up(pid, tracee, "dlopen failed (cannot set regs for dlerror)");
+            }
+            tracee.state = State::Dlerror;
+            ptrace::cont(pid, None);
+            return Progress::Tracing;
+        }
+
+        logi!("loader injected into pid {pid} (handle {handle:#x})");
+
+        let Some(dlsym_address) = resolve_symbol(pid, "libdl.so", "dlsym") else {
+            loge!("failed to resolve dlsym for pid {pid}");
+            return self.give_up(pid, tracee, "cannot resolve dlsym");
+        };
+
+        let mut regs = regs;
+        let name = b"znn_loader_init\0";
+        let stack = regs.sp().wrapping_sub(name.len() + STACK_SCRATCH) & STACK_MASK;
+        if !write_memory(pid, stack, name) {
+            loge!("failed to write init symbol name for pid {pid}");
+            return self.give_up(pid, tracee, "failed to write init symbol name");
+        }
+        regs.set_sp(stack);
+
+        let arguments = [handle, stack, 0, 0];
+        if !setup_call(
+            pid,
+            &mut regs,
+            dlsym_address,
+            tracee.return_address(),
+            &arguments[..2],
+        ) || !write_registers(pid, &regs)
+        {
+            loge!("failed to setup dlsym for pid {pid}");
+            return self.give_up(pid, tracee, "cannot setup dlsym");
+        }
+
+        tracee.state = State::Dlsym;
+        ptrace::cont(pid, None);
+        Progress::Tracing
+    }
+
+    pub(super) fn trap_after_dlsym(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        let regs = match read_registers(pid, tracee.arch) {
+            Ok(regs) => regs,
+            Err(_) => {
+                loge!("failed to get regs after dlsym for pid {pid}");
+                release_tracee(pid, tracee);
+                ptrace::detach(pid, tracee.resume_signal);
+                self.detach_traced_siblings(pid);
+                return Progress::Finished;
+            }
+        };
+
+        let init_function = regs.return_value();
+        if init_function == 0 {
+            loge!("dlsym(znn_loader_init) failed for pid {pid}");
+            return self.give_up(pid, tracee, "dlsym znn_loader_init failed");
+        }
+        tracee.init_function = init_function;
+
+        tracee.modules = targets::libraries_for(&self.modules, &tracee.exe, tracee.arch)
+            .into_iter()
+            .enumerate()
+            .map(|(index, library)| PlanModule::new(index as u32, library.path, library.companion))
+            .collect();
+        if tracee.modules.is_empty() {
+            loge!("pid {pid}: no module library to load");
+            return self.give_up(pid, tracee, "no module library to load");
+        }
+        tracee.module_index = 0;
+        tracee.nonce = plan::fresh_nonce();
+        self.prepare_plugins(pid, tracee);
+        if !plan::fits_budget(
+            &tracee.plan_engines.inline_engine,
+            &tracee.plan_engines.inline_fallback_engine,
+            &tracee.plan_engines.plt_engine,
+            &tracee.plan_engines.plt_fallback_engine,
+            &tracee.plan_engines.debugdata,
+            &tracee.modules,
+        ) {
+            loge!(
+                "pid {pid}: boot plan exceeds budget ({} modules); aborting before staging memfds",
+                tracee.modules.len()
+            );
+            tracee.plugins.clear();
+            return self.give_up(pid, tracee, "boot plan exceeds budget");
+        }
+        logi!(
+            "pid {pid}: handing {} hook plugin(s) and {} module librar(y/ies) over to the loader",
+            tracee.plugins.len(),
+            tracee.modules.len()
+        );
+
+        self.pump_plugins(pid, tracee)
+    }
+
+    fn prepare_plugins(&self, pid: Pid, tracee: &mut Tracee) {
+        let is_64 = tracee.arch.is_64();
+        let abi = config::target_abi(is_64);
+        let settings = config::effective();
+        let (inline_engine, plt_engine) = settings.engines_for(is_64);
+
+        let mut inline_fallback_engine = "disable".to_owned();
+        let mut plt_fallback_engine = "disable".to_owned();
+        tracee.plugins.clear();
+        tracee.plugin_index = 0;
+
+        if inline_engine != "disable" {
+            let soname = format!("libzn_inline_{inline_engine}.so");
+            if let Some(content) = self.verified.plugin_content(is_64, &soname) {
+                tracee.plugins.push(StagedPlugin {
+                    slot: PluginSlot::InlinePrimary,
+                    soname,
+                    content: content.to_vec(),
+                });
+            } else {
+                logw!("pid {pid}: inline hook plugin {soname} is not available");
+            }
+
+            if let Some(default_engine) =
+                config::inline_hook_options_for(abi)
+                    .into_iter()
+                    .find(|&candidate| {
+                        candidate != "disable"
+                            && self
+                                .verified
+                                .plugin_content(is_64, &format!("libzn_inline_{candidate}.so"))
+                                .is_some()
+                    })
+                && default_engine != inline_engine
+            {
+                let fb_soname = format!("libzn_inline_{default_engine}.so");
+                if let Some(content) = self.verified.plugin_content(is_64, &fb_soname) {
+                    inline_fallback_engine = default_engine.to_owned();
+                    tracee.plugins.push(StagedPlugin {
+                        slot: PluginSlot::InlineFallback,
+                        soname: fb_soname,
+                        content: content.to_vec(),
+                    });
+                }
+            }
+        }
+
+        if plt_engine != "disable" {
+            let soname = format!("libzn_plt_{plt_engine}.so");
+            if let Some(content) = self.verified.plugin_content(is_64, &soname) {
+                tracee.plugins.push(StagedPlugin {
+                    slot: PluginSlot::PltPrimary,
+                    soname,
+                    content: content.to_vec(),
+                });
+            } else {
+                logw!("pid {pid}: PLT hook plugin {soname} is not available");
+            }
+
+            if let Some(default_engine) =
+                config::plt_hook_options_for(abi)
+                    .into_iter()
+                    .find(|&candidate| {
+                        candidate != "disable"
+                            && self
+                                .verified
+                                .plugin_content(is_64, &format!("libzn_plt_{candidate}.so"))
+                                .is_some()
+                    })
+                && default_engine != plt_engine
+            {
+                let fb_soname = format!("libzn_plt_{default_engine}.so");
+                if let Some(content) = self.verified.plugin_content(is_64, &fb_soname) {
+                    plt_fallback_engine = default_engine.to_owned();
+                    tracee.plugins.push(StagedPlugin {
+                        slot: PluginSlot::PltFallback,
+                        soname: fb_soname,
+                        content: content.to_vec(),
+                    });
+                }
+            }
+        }
+
+        tracee.plan_engines = PlanEngines {
+            inline_engine,
+            inline_fallback_engine,
+            inline_fd: -1,
+            inline_fallback_fd: -1,
+            plt_engine,
+            plt_fallback_engine,
+            plt_fd: -1,
+            plt_fallback_fd: -1,
+            debugdata: settings.debugdata,
+        };
+    }
+
+    fn pump_plugins(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        if tracee.plugin_index < tracee.plugins.len() {
+            let content = {
+                let plugin = &tracee.plugins[tracee.plugin_index];
+                plugin.content.clone()
+            };
+            tracee.module_content = content;
+
+            let Ok(regs) = read_registers(pid, tracee.arch) else {
+                return self.abort(pid, tracee, "cannot read registers to start a hook plugin");
+            };
+            if !self.start_file(pid, tracee, FilePurpose::Plugin, regs) {
+                return self.abort(pid, tracee, "cannot start a hook plugin file in the target");
+            }
+            ptrace::cont(pid, None);
+            return Progress::Tracing;
+        }
+
+        self.pump_modules(pid, tracee)
+    }
+
+    fn pump_modules(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        if tracee.module_index >= tracee.modules.len() {
+            return self.finish_injection(pid, tracee);
+        }
+
+        let path = tracee.modules[tracee.module_index].path.clone();
+        let Some(content) = procfs::read_file(Path::new(&path)) else {
+            return self.abort(pid, tracee, "cannot read a module library");
+        };
+        tracee.module_content = content;
+
+        let Ok(regs) = read_registers(pid, tracee.arch) else {
+            return self.abort(pid, tracee, "cannot read registers to start a module file");
+        };
+        if !self.start_file(pid, tracee, FilePurpose::Module, regs) {
+            return self.abort(pid, tracee, "cannot start a module file in the target");
+        }
+        ptrace::cont(pid, None);
+        Progress::Tracing
+    }
+
+    fn finish_injection(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        let plan = Plan {
+            modules: tracee.modules.clone(),
+            loader_fd: tracee.loader_fd,
+            inline_engine: tracee.plan_engines.inline_engine.clone(),
+            inline_fallback_engine: tracee.plan_engines.inline_fallback_engine.clone(),
+            inline_fd: tracee.plan_engines.inline_fd,
+            inline_fallback_fd: tracee.plan_engines.inline_fallback_fd,
+            plt_engine: tracee.plan_engines.plt_engine.clone(),
+            plt_fallback_engine: tracee.plan_engines.plt_fallback_engine.clone(),
+            plt_fd: tracee.plan_engines.plt_fd,
+            plt_fallback_fd: tracee.plan_engines.plt_fallback_fd,
+            debugdata: tracee.plan_engines.debugdata.clone(),
+            nonce: tracee.nonce,
+            token: plan::fresh_token(),
+        };
+        let Some(bytes) = plan.encode() else {
+            return self.abort(pid, tracee, "the boot plan does not fit");
+        };
+
+        let Ok(mut regs) = read_registers(pid, tracee.arch) else {
+            return self.abort(pid, tracee, "cannot read registers to write the boot plan");
+        };
+        let stack = regs.sp().wrapping_sub(bytes.len() + STACK_SCRATCH) & STACK_MASK;
+        if !write_memory(pid, stack, &bytes) {
+            return self.abort(pid, tracee, "cannot write the boot plan into the target");
+        }
+        regs.set_sp(stack);
+
+        if !setup_call(
+            pid,
+            &mut regs,
+            tracee.init_function,
+            tracee.return_address(),
+            &[stack],
+        ) || !write_registers(pid, &regs)
+        {
+            return self.abort(pid, tracee, "cannot enter znn_loader_init");
+        }
+
+        tracee.remote_fds.clear();
+        for module in plan.companions() {
+            self.spawn_companion(
+                pid,
+                tracee.arch.is_64(),
+                &module.path,
+                plan.nonce,
+                module.index,
+                plan.token,
+            );
+        }
+
+        logi!(
+            "pid {pid}: boot plan ({} bytes, {} module(s), nonce {:#010x}) handed to the loader",
+            bytes.len(),
+            tracee.modules.len(),
+            plan.nonce
+        );
+
+        tracee.state = State::Init;
+        ptrace::cont(pid, None);
+        Progress::Tracing
+    }
+
+    pub(super) fn trap_after_dlerror(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        let regs = match read_registers(pid, tracee.arch) {
+            Ok(regs) => regs,
+            Err(_) => {
+                release_tracee(pid, tracee);
+                ptrace::detach(pid, tracee.resume_signal);
+                self.detach_traced_siblings(pid);
+                return Progress::Finished;
+            }
+        };
+
+        let error_pointer = regs.return_value();
+        let error = if error_pointer == 0 {
+            "(null)".to_owned()
+        } else {
+            read_c_string(pid, error_pointer)
+        };
+        loge!("dlopen({}) failed for pid {pid}: {error}", tracee.loader);
+        self.record_failure(
+            pid,
+            &tracee.exe,
+            tracee.arch,
+            &format!("dlopen failed: {error}"),
+        );
+
+        self.undo(pid, tracee)
+    }
+
+    pub(super) fn abort(&mut self, pid: Pid, tracee: &mut Tracee, reason: &str) -> Progress {
+        if procfs::process_gone(pid) {
+            logi!(
+                "pid {pid} ({}) exited during injection ({reason}); dropping tracee",
+                tracee.exe
+            );
+            ptrace::detach(pid, None);
+            self.detach_traced_siblings(pid);
+            return Progress::Finished;
+        }
+        loge!("{reason} (pid {pid})");
+        self.give_up(pid, tracee, reason)
+    }
+
+    fn give_up(&mut self, pid: Pid, tracee: &mut Tracee, reason: &str) -> Progress {
+        self.record_failure(pid, &tracee.exe, tracee.arch, reason);
+        self.undo(pid, tracee)
+    }
+
+    fn undo(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        if self.start_cleanup(pid, tracee) {
+            return Progress::Tracing;
+        }
+        release_tracee(pid, tracee);
+        ptrace::detach(pid, tracee.resume_signal);
+        self.detach_traced_siblings(pid);
+        Progress::Finished
+    }
+
+    fn start_cleanup(&self, pid: Pid, tracee: &mut Tracee) -> bool {
+        let close_nr = tracee.arch.close_number();
+        if close_nr < 0 || tracee.remote_fds.is_empty() || tracee.breakpoint_size == 0 {
+            tracee.remote_fds.clear();
+            return false;
+        }
+        let syscall_address = if tracee.syscall_address != 0 {
+            tracee.syscall_address
+        } else {
+            let Some(address) = resolve_syscall(pid) else {
+                tracee.remote_fds.clear();
+                return false;
+            };
+            tracee.syscall_address = address;
+            address
+        };
+        let Ok(mut regs) = read_registers(pid, tracee.arch) else {
+            tracee.remote_fds.clear();
+            return false;
+        };
+        let Some(fd) = tracee.remote_fds.pop() else {
+            return false;
+        };
+        let stack = tracee.saved.sp().wrapping_sub(STACK_SCRATCH) & STACK_MASK;
+        regs.set_sp(stack);
+        let arguments = [close_nr as usize, fd as usize];
+        if !setup_call(
+            pid,
+            &mut regs,
+            syscall_address,
+            tracee.return_address(),
+            &arguments,
+        ) || !write_registers(pid, &regs)
+        {
+            tracee.remote_fds.clear();
+            return false;
+        }
+        tracee.state = State::Cleanup;
+        ptrace::cont(pid, None);
+        true
+    }
+
+    pub(super) fn trap_cleanup(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        if self.start_cleanup(pid, tracee) {
+            return Progress::Tracing;
+        }
+        release_tracee(pid, tracee);
+        ptrace::detach(pid, tracee.resume_signal);
+        self.detach_traced_siblings(pid);
+        Progress::Finished
+    }
+}
+
+fn push_bytes(pid: Pid, regs: &mut Regs, bytes: &[u8]) -> Option<usize> {
+    let address = regs.sp().wrapping_sub(bytes.len() + STACK_SCRATCH) & STACK_MASK;
+    if !write_memory(pid, address, bytes) {
+        return None;
+    }
+    regs.set_sp(address);
+    Some(address)
+}
+
+fn find_library(pid: Pid, basename: &str) -> Option<(usize, String)> {
+    maps::parse_for_pid(pid).into_iter().find_map(|entry| {
+        if entry.offset != 0 {
+            return None;
+        }
+        let path = procfs::strip_deleted_suffix(entry.path);
+        (procfs::basename(&path) == basename).then_some((entry.start, path))
+    })
+}
+
+fn resolve_symbol(pid: Pid, basename: &str, symbol: &str) -> Option<usize> {
+    let (base, path) = find_library(pid, basename)?;
+    let address = elf::symbol_address(Path::new(&path), base, symbol);
+    (address != 0).then_some(address)
+}
+
+fn resolve_dlopen_ext(pid: Pid) -> Option<usize> {
+    let symbols = [
+        ("linker64", "__loader_android_dlopen_ext"),
+        ("linker_hwasan64", "__loader_android_dlopen_ext"),
+        ("linker_asan64", "__loader_android_dlopen_ext"),
+        ("linker", "__loader_android_dlopen_ext"),
+        ("linker_asan", "__loader_android_dlopen_ext"),
+        ("libdl.so", "android_dlopen_ext"),
+    ];
+    symbols
+        .iter()
+        .find_map(|(library, symbol)| resolve_symbol(pid, library, symbol))
+}
+
+fn resolve_get_exported_namespace(pid: Pid) -> Option<usize> {
+    let symbols = [
+        ("linker64", "__loader_android_get_exported_namespace"),
+        ("linker_hwasan64", "__loader_android_get_exported_namespace"),
+        ("linker_asan64", "__loader_android_get_exported_namespace"),
+        ("linker", "__loader_android_get_exported_namespace"),
+        ("linker_asan", "__loader_android_get_exported_namespace"),
+        ("libdl_android.so", "android_get_exported_namespace"),
+    ];
+    symbols
+        .iter()
+        .find_map(|(library, symbol)| resolve_symbol(pid, library, symbol))
+}
+
+fn resolve_dlerror(pid: Pid) -> Option<usize> {
+    let symbols = [
+        ("libdl.so", "dlerror"),
+        ("linker64", "__loader_dlerror"),
+        ("linker_hwasan64", "__loader_dlerror"),
+        ("linker_asan64", "__loader_dlerror"),
+        ("linker", "__loader_dlerror"),
+        ("linker_asan", "__loader_dlerror"),
+    ];
+    symbols
+        .iter()
+        .find_map(|(library, symbol)| resolve_symbol(pid, library, symbol))
+}
+
+fn resolve_syscall(pid: Pid) -> Option<usize> {
+    resolve_symbol(pid, "libc.so", "syscall")
+}

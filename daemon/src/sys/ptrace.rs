@@ -26,13 +26,18 @@ use nix::sys::ptrace::{self, Event, Options};
 use nix::unistd::Pid as NixPid;
 
 use super::process::Pid;
-use super::signal;
 
 const NT_PRSTATUS: usize = 1;
+const NT_ARM_SYSTEM_CALL: usize = 0x404;
 
-const PTRACE_SEIZE: libc::c_int = 0x4206;
-const PTRACE_INTERRUPT: libc::c_int = 0x4207;
-const PTRACE_LISTEN: libc::c_int = 0x4208;
+#[cfg(any(target_os = "android", target_env = "musl"))]
+type PtraceRequest = libc::c_int;
+#[cfg(not(any(target_os = "android", target_env = "musl")))]
+type PtraceRequest = libc::c_uint;
+
+const PTRACE_SEIZE: PtraceRequest = 0x4206;
+const PTRACE_INTERRUPT: PtraceRequest = 0x4207;
+const PTRACE_LISTEN: PtraceRequest = 0x4208;
 
 pub fn peek_data(pid: Pid, address: usize) -> io::Result<usize> {
     ptrace::read(NixPid::from_raw(pid), address as *mut c_void)
@@ -49,13 +54,26 @@ pub fn poke_data(pid: Pid, address: usize, word: usize) -> io::Result<()> {
     .map_err(io::Error::from)
 }
 
-pub fn get_regset(pid: Pid, buffer: &mut [u8]) -> io::Result<()> {
-    regset(
+pub fn get_regset(pid: Pid, buffer: &mut [u8], expected_len: usize) -> io::Result<()> {
+    if expected_len == 0 || buffer.len() < expected_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid regset buffer length",
+        ));
+    }
+    let actual_len = regset(
         libc::PTRACE_GETREGSET,
         pid,
         buffer.as_mut_ptr().cast(),
         buffer.len(),
-    )
+    )?;
+    if actual_len != expected_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("regset size mismatch: got {actual_len}, expected {expected_len}"),
+        ));
+    }
+    Ok(())
 }
 
 pub fn set_regset(pid: Pid, buffer: &[u8]) -> io::Result<()> {
@@ -65,6 +83,7 @@ pub fn set_regset(pid: Pid, buffer: &[u8]) -> io::Result<()> {
         buffer.as_ptr().cast_mut().cast(),
         buffer.len(),
     )
+    .map(|_| ())
 }
 
 pub fn seize(pid: Pid, options: usize) -> io::Result<()> {
@@ -98,11 +117,18 @@ pub fn getsiginfo(pid: Pid) -> io::Result<libc::siginfo_t> {
     ptrace::getsiginfo(NixPid::from_raw(pid)).map_err(io::Error::from)
 }
 
+pub fn set_options(pid: Pid, options: usize) -> io::Result<()> {
+    if unsafe { libc::ptrace(libc::PTRACE_SETOPTIONS, pid, 0usize, options) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub fn cont(pid: Pid, signal_number: Option<i32>) {
-    let _ = ptrace::cont(
-        NixPid::from_raw(pid),
-        signal_number.and_then(signal::from_number),
-    );
+    let sig = signal_number.filter(|&s| s > 0).unwrap_or(0);
+    unsafe {
+        libc::ptrace(libc::PTRACE_CONT, pid, 0usize, sig as usize);
+    }
 }
 
 pub fn detach(pid: Pid, signal_number: Option<i32>) {
@@ -110,14 +136,14 @@ pub fn detach(pid: Pid, signal_number: Option<i32>) {
 }
 
 pub fn detach_result(pid: Pid, signal_number: Option<i32>) -> io::Result<()> {
-    ptrace::detach(
-        NixPid::from_raw(pid),
-        signal_number.and_then(signal::from_number),
-    )
-    .map_err(io::Error::from)
+    let sig = signal_number.filter(|&s| s > 0).unwrap_or(0);
+    if unsafe { libc::ptrace(libc::PTRACE_DETACH, pid, 0usize, sig as usize) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
-fn regset(request: libc::c_int, pid: Pid, base: *mut c_void, length: usize) -> io::Result<()> {
+fn regset(request: PtraceRequest, pid: Pid, base: *mut c_void, length: usize) -> io::Result<usize> {
     let mut iov = libc::iovec {
         iov_base: base,
         iov_len: length,
@@ -133,7 +159,28 @@ fn regset(request: libc::c_int, pid: Pid, base: *mut c_void, length: usize) -> i
     if result != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
+    Ok(iov.iov_len)
+}
+
+pub fn arm64_syscall_number(pid: Pid) -> Option<i32> {
+    let mut nr: i32 = -1;
+    let mut iov = libc::iovec {
+        iov_base: (&mut nr as *mut i32).cast::<c_void>(),
+        iov_len: std::mem::size_of::<i32>(),
+    };
+    let result = unsafe {
+        libc::ptrace(
+            libc::PTRACE_GETREGSET,
+            pid,
+            NT_ARM_SYSTEM_CALL,
+            &mut iov as *mut libc::iovec as usize,
+        )
+    };
+    if result == 0 && iov.iov_len >= std::mem::size_of::<i32>() {
+        Some(nr)
+    } else {
+        None
+    }
 }
 
 /// `PTRACE_EVENT_FORK`

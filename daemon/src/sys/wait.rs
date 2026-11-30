@@ -21,59 +21,105 @@
 
 use std::io;
 
-use nix::errno::Errno;
-use nix::sys::wait::{self as nix_wait, WaitPidFlag, WaitStatus};
-use nix::unistd::Pid as NixPid;
-
 use super::process::Pid;
 
-pub const WNOHANG: i32 = WaitPidFlag::WNOHANG.bits();
-pub const ECHILD: i32 = Errno::ECHILD as i32;
-pub const WALL: i32 = WaitPidFlag::__WALL.bits();
+pub const WNOHANG: i32 = libc::WNOHANG;
+pub const ECHILD: i32 = libc::ECHILD;
+pub const WALL: i32 = libc::__WALL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Status(WaitStatus);
+pub struct Status(libc::c_int);
 
 impl Status {
+    #[cfg(test)]
+    pub(crate) const fn from_raw(raw: libc::c_int) -> Self {
+        Self(raw)
+    }
+
     pub fn is_exited(self) -> bool {
-        matches!(self.0, WaitStatus::Exited(..))
+        libc::WIFEXITED(self.0)
     }
 
     pub fn is_signaled(self) -> bool {
-        matches!(self.0, WaitStatus::Signaled(..))
+        libc::WIFSIGNALED(self.0)
     }
 
     pub fn is_stopped(self) -> bool {
-        matches!(
-            self.0,
-            WaitStatus::Stopped(..) | WaitStatus::PtraceEvent(..) | WaitStatus::PtraceSyscall(..)
-        )
+        libc::WIFSTOPPED(self.0)
     }
 
     pub fn stop_signal(self) -> i32 {
-        match self.0 {
-            WaitStatus::Stopped(_, signal) | WaitStatus::PtraceEvent(_, signal, _) => signal as i32,
-            WaitStatus::PtraceSyscall(..) => libc::SIGTRAP,
-            _ => 0,
+        if !self.is_stopped() {
+            return 0;
+        }
+        let signal = libc::WSTOPSIG(self.0);
+        if signal == (libc::SIGTRAP | 0x80) {
+            libc::SIGTRAP
+        } else {
+            signal
         }
     }
 
     pub fn trap_event(self) -> i32 {
-        match self.0 {
-            WaitStatus::PtraceEvent(_, _, event) => event,
-            _ => 0,
+        if !self.is_stopped() {
+            return 0;
         }
+        (self.0 >> 16) & 0xffff
     }
 }
 
 pub fn waitpid(pid: Pid, options: i32) -> io::Result<Option<(Pid, Status)>> {
-    let options = WaitPidFlag::from_bits_truncate(options);
-    match nix_wait::waitpid(NixPid::from_raw(pid), Some(options)) {
-        Ok(WaitStatus::StillAlive) => Ok(None),
-        Ok(status) => {
-            let child = status.pid().map_or(pid, |child| child.as_raw());
-            Ok(Some((child, Status(status))))
+    let mut raw_status: libc::c_int = 0;
+    let result = unsafe { libc::waitpid(pid, &mut raw_status, options) };
+    if result == 0 {
+        Ok(None)
+    } else if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(Some((result, Status(raw_status))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_realtime_stop_signals() {
+        for sig in 32..=64 {
+            let status = Status::from_raw((sig << 8) | 0x7f);
+            assert!(status.is_stopped());
+            assert!(!status.is_exited());
+            assert!(!status.is_signaled());
+            assert_eq!(status.stop_signal(), sig);
+            assert_eq!(status.trap_event(), 0);
         }
-        Err(error) => Err(io::Error::from(error)),
+    }
+
+    #[test]
+    fn decodes_ptrace_events_and_syscall_traps() {
+        let fork_event = (libc::PTRACE_EVENT_FORK << 16) | (libc::SIGTRAP << 8) | 0x7f;
+        let status = Status::from_raw(fork_event);
+        assert!(status.is_stopped());
+        assert_eq!(status.stop_signal(), libc::SIGTRAP);
+        assert_eq!(status.trap_event(), libc::PTRACE_EVENT_FORK);
+
+        let syscall_trap = ((libc::SIGTRAP | 0x80) << 8) | 0x7f;
+        let status = Status::from_raw(syscall_trap);
+        assert!(status.is_stopped());
+        assert_eq!(status.stop_signal(), libc::SIGTRAP);
+        assert_eq!(status.trap_event(), 0);
+
+        let exited = Status::from_raw(0);
+        assert!(exited.is_exited());
+        assert!(!exited.is_stopped());
+        assert_eq!(exited.stop_signal(), 0);
+        assert_eq!(exited.trap_event(), 0);
+
+        let signaled = Status::from_raw(libc::SIGKILL);
+        assert!(signaled.is_signaled());
+        assert!(!signaled.is_stopped());
+        assert_eq!(signaled.stop_signal(), 0);
+        assert_eq!(signaled.trap_event(), 0);
     }
 }

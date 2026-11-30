@@ -19,14 +19,18 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+#[cfg(target_os = "android")]
+use std::ffi::c_char;
+use std::ffi::{CStr, CString, c_int, c_void};
 use std::marker::PhantomData;
 use std::os::fd::RawFd;
 
+#[cfg(target_os = "android")]
 const ANDROID_DLEXT_USE_LIBRARY_FD: u64 = 0x10;
 const COMPANION_API_MIN: c_int = 3;
 const COMPANION_API_MAX: c_int = 4;
 
+#[cfg(target_os = "android")]
 #[repr(C)]
 struct AndroidDlextinfo {
     flags: u64,
@@ -38,6 +42,7 @@ struct AndroidDlextinfo {
     library_namespace: *mut c_void,
 }
 
+#[cfg(target_os = "android")]
 // SAFETY: export the android_dlopen_ext
 unsafe extern "C" {
     fn android_dlopen_ext(
@@ -58,6 +63,7 @@ impl Library {
         Self::from_handle(handle)
     }
 
+    #[cfg(target_os = "android")]
     pub fn open_from_fd(path: &str, fd: RawFd) -> Option<Self> {
         let path = CString::new(path).ok();
         let handle = match &path {
@@ -77,6 +83,12 @@ impl Library {
         };
         crate::sys::fs::close(fd);
         Self::from_handle(handle)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn open_from_fd(_path: &str, fd: RawFd) -> Option<Self> {
+        crate::sys::fs::close(fd);
+        None
     }
 
     pub fn companion(&self) -> Option<Companion<'_>> {

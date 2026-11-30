@@ -24,30 +24,92 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use machikado_rs::{generate_keypair, sign_mazoku};
+use machikado_rs::{generate_keypair, sign_file_entries, sign_mazoku, verify};
 
 const MODULE_ID: &str = "zygisknextsu";
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let root = repository_root()?;
-    let module_dir = root.join("module");
+    let (private_key_path, mazoku_path) = match parse_out_dir()? {
+        Some(out_dir) => {
+            fs::create_dir_all(&out_dir)?;
+            (out_dir.join("private_key"), out_dir.join("mazoku"))
+        }
+        None => {
+            let root = repository_root()?;
+            let module_dir = root.join("module");
+            (
+                module_dir.join("private_key"),
+                module_dir.join("src/mazoku"),
+            )
+        }
+    };
 
     let org_key_pair = generate_keypair();
     let member_key_pair = generate_keypair();
-
-    let private_key_path = module_dir.join("private_key");
-    fs::write(&private_key_path, member_key_pair.private_key)?;
-    println!("wrote {}", private_key_path.display());
 
     let mazoku = sign_mazoku(
         MODULE_ID,
         &member_key_pair.public_key,
         &org_key_pair.private_key,
     )?;
-    let mazoku_path = module_dir.join("src/mazoku");
+    verify_generated_chain(&org_key_pair.public_key, &member_key_pair, &mazoku)?;
+
+    fs::write(&private_key_path, member_key_pair.private_key)?;
+    println!("wrote {}", private_key_path.display());
+
     fs::write(&mazoku_path, mazoku.as_bytes())?;
     println!("wrote {}", mazoku_path.display());
     Ok(())
+}
+
+fn verify_generated_chain(
+    org_public_key: &[u8; 32],
+    member_key_pair: &machikado_rs::Ed25519KeyPair,
+    mazoku: &machikado_rs::SignedBlob,
+) -> Result<(), Box<dyn Error>> {
+    if mazoku.public_key() != org_public_key {
+        return Err("generated mazoku public key does not match org public key".into());
+    }
+    if member_key_pair.private_key[32..] != member_key_pair.public_key {
+        return Err("generated member keypair public bytes mismatch".into());
+    }
+    let probe = sign_file_entries(&[], &member_key_pair.private_key)?;
+    if probe.public_key() != &member_key_pair.public_key {
+        return Err("probe signature public key does not match member public key".into());
+    }
+    let (ok, err) = verify(
+        &probe.as_bytes(),
+        &mazoku.as_bytes(),
+        &[],
+        MODULE_ID,
+        org_public_key,
+    );
+    if !ok {
+        return Err(format!("generated key chain failed self-verification: {err:?}").into());
+    }
+    Ok(())
+}
+
+fn parse_out_dir() -> Result<Option<PathBuf>, Box<dyn Error>> {
+    let mut args = env::args().skip(1);
+    let mut out_dir = None;
+    while let Some(arg) = args.next() {
+        if arg == "--out-dir" {
+            let value = args
+                .next()
+                .filter(|v| !v.is_empty())
+                .ok_or("missing directory path after --out-dir")?;
+            out_dir = Some(PathBuf::from(value));
+        } else if let Some(value) = arg.strip_prefix("--out-dir=") {
+            if value.is_empty() {
+                return Err("missing directory path after --out-dir=".into());
+            }
+            out_dir = Some(PathBuf::from(value));
+        } else {
+            return Err(format!("unexpected argument: {arg} (expected [--out-dir <dir>])").into());
+        }
+    }
+    Ok(out_dir)
 }
 
 fn repository_root() -> Result<PathBuf, Box<dyn Error>> {

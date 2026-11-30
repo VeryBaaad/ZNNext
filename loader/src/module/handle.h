@@ -21,20 +21,95 @@
 
 #pragma once
 
+#include <fcntl.h>
 #include <stdint.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include <condition_variable>
+#include <mutex>
 #include <string>
 
 namespace znn {
 
+struct TrackedFd {
+  static constexpr int kMinRelocatedFd = 512;
+
+  int fd = -1;
+  uint64_t dev = 0;
+  uint64_t ino = 0;
+  bool has_id = false;
+
+  bool valid() const { return fd >= 0; }
+
+  bool matches() const {
+    if (fd < 0 || !has_id) return false;
+    struct stat st{};
+    if (fstat(fd, &st) != 0) return false;
+    return static_cast<uint64_t>(st.st_dev) == dev &&
+           static_cast<uint64_t>(st.st_ino) == ino;
+  }
+
+  void adopt(int raw_fd) {
+    closeIfOwned();
+    if (raw_fd < 0) return;
+    struct stat st{};
+    if (fstat(raw_fd, &st) != 0) {
+      close(raw_fd);
+      return;
+    }
+    dev = static_cast<uint64_t>(st.st_dev);
+    ino = static_cast<uint64_t>(st.st_ino);
+    has_id = true;
+    const int moved = fcntl(raw_fd, F_DUPFD_CLOEXEC, kMinRelocatedFd);
+    if (moved >= 0) {
+      close(raw_fd);
+      fd = moved;
+    } else {
+      const int flags = fcntl(raw_fd, F_GETFD);
+      if (flags >= 0 && (flags & FD_CLOEXEC) == 0) {
+        (void)fcntl(raw_fd, F_SETFD, flags | FD_CLOEXEC);
+      }
+      fd = raw_fd;
+    }
+  }
+
+  TrackedFd release() {
+    TrackedFd out = *this;
+    *this = TrackedFd{};
+    return out;
+  }
+
+  void closeIfOwned() {
+    if (fd >= 0 && matches()) {
+      close(fd);
+    }
+    *this = TrackedFd{};
+  }
+};
+
 struct ModuleHandle {
+  ModuleHandle() = default;
+  ModuleHandle(const ModuleHandle&) = delete;
+  ModuleHandle& operator=(const ModuleHandle&) = delete;
+  ~ModuleHandle() {
+    companion_listen_fd.closeIfOwned();
+    companion_in_flight_listen_fd.closeIfOwned();
+    companion_channel.closeIfOwned();
+  }
+
   std::string lib_path;
   bool has_companion = false;
   uint32_t companion_nonce = 0;
   uint32_t companion_index = 0;
   uint8_t companion_token[16] = {};
-  int companion_listen_fd = -1;
-  int companion_channel = -1;
+  std::mutex companion_mutex;
+  std::condition_variable companion_cv;
+  bool companion_accepting = false;
+  pid_t listener_owner_pid = -1;
+  TrackedFd companion_listen_fd;
+  TrackedFd companion_in_flight_listen_fd;
+  TrackedFd companion_channel;
 };
 
 }  // namespace znn

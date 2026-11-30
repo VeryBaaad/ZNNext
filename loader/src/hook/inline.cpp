@@ -23,75 +23,90 @@
 
 #include "hook/backend.h"
 #include "hook/engine.h"
+#include "log.h"
+#include "process/self.h"
 
 namespace znn::hook {
+namespace {
 
-bool inlineHook(void* target, void* replacement, void** original) {
-  if (!target || !replacement) return false;
-  ensureInlineEngineReady();
-  switch (inlineEngine()) {
-    case InlineEngine::kDobby:
-      return backend::dobbyHook(target, replacement, original);
-    case InlineEngine::kShadowHook:
-      return backend::shadowhookHook(target, replacement, original);
-    case InlineEngine::kAnd64InlineHook:
-      return backend::and64inlinehookHook(target, replacement, original);
-    case InlineEngine::kFridaGum:
-      return backend::fridaGumHook(target, replacement, original);
-    case InlineEngine::kRv64Hook:
-      return backend::rv64hookHook(target, replacement, original);
-    case InlineEngine::kHookZz:
-      return backend::hookzzHook(target, replacement, original);
-    case InlineEngine::kUrHook:
-      return backend::urhookHook(target, replacement, original);
-    case InlineEngine::kWhale:
-      return backend::whaleHook(target, replacement, original);
-    case InlineEngine::kBaaadHook:
-      return backend::baaadhookHook(target, replacement, original);
-    case InlineEngine::kYukiIhook:
-      return backend::yukiihookHook(target, replacement, original);
-    case InlineEngine::kSandHook:
-      return backend::sandhookHook(target, replacement, original);
-    case InlineEngine::kSrxInlineHook:
-      return backend::srxinlinehookHook(target, replacement, original);
-    case InlineEngine::kDisable:
-      return false;
-  }
-  return false;
+uintptr_t canonicalCodeAddr(void* addr) {
+  uintptr_t value = reinterpret_cast<uintptr_t>(addr);
+#if defined(__arm__)
+  value &= ~static_cast<uintptr_t>(1);
+#endif
+  return value;
 }
 
-bool inlineUnhook(void* target) {
-  if (!target) return false;
-  ensureInlineEngineReady();
-  switch (inlineEngine()) {
-    case InlineEngine::kDobby:
-      return backend::dobbyUnhook(target);
-    case InlineEngine::kShadowHook:
-      return backend::shadowhookUnhook(target);
-    case InlineEngine::kAnd64InlineHook:
-      return backend::and64inlinehookUnhook(target);
-    case InlineEngine::kFridaGum:
-      return backend::fridaGumUnhook(target);
-    case InlineEngine::kRv64Hook:
-      return backend::rv64hookUnhook(target);
-    case InlineEngine::kHookZz:
-      return backend::hookzzUnhook(target);
-    case InlineEngine::kUrHook:
-      return backend::urhookUnhook(target);
-    case InlineEngine::kWhale:
-      return backend::whaleUnhook(target);
-    case InlineEngine::kBaaadHook:
-      return backend::baaadhookUnhook(target);
-    case InlineEngine::kYukiIhook:
-      return backend::yukiihookUnhook(target);
-    case InlineEngine::kSandHook:
-      return backend::sandhookUnhook(target);
-    case InlineEngine::kSrxInlineHook:
-      return backend::srxinlinehookUnhook(target);
-    case InlineEngine::kDisable:
-      return false;
+}  // namespace
+
+bool inlineHook(void* target, void* replacement, void** original) {
+  if (!target || !replacement ||
+      canonicalCodeAddr(target) == canonicalCodeAddr(replacement)) {
+    return false;
   }
-  return false;
+  if (original && reinterpret_cast<uintptr_t>(original) % alignof(void*) != 0) {
+    LOGE("inlineHook: rejected misaligned original output pointer %p",
+         reinterpret_cast<void*>(original));
+    return false;
+  }
+
+  const backend::InlineBackendVtable* vtable = acquireInlineBackend();
+  if (!vtable) return false;
+
+  if ((vtable->caps & backend::kCapRequiresSingleThread) != 0 &&
+      !process::isSingleThreadedSelf()) {
+    LOGE("%s: inlineHook requires a single-threaded process", vtable->name);
+    return false;
+  }
+
+  return vtable->hook(target, replacement, original);
+}
+
+bool inlineUnhook(void* target, bool target_unloaded) {
+  if (!target) return false;
+
+  const backend::InlineBackendVtable* vtable = activeInlineBackend();
+  if (!vtable) return false;
+
+  if ((vtable->caps & backend::kCapSupportsUnhook) == 0 || !vtable->unhook) {
+    LOGW("%s: inlineUnhook is not supported by this engine", vtable->name);
+    return false;
+  }
+
+  constexpr uint32_t kUnhookSingleThreadCaps =
+      backend::kCapRequiresSingleThread |
+      backend::kCapUnhookRequiresSingleThread;
+  if (!target_unloaded && (vtable->caps & kUnhookSingleThreadCaps) != 0 &&
+      !process::isSingleThreadedSelf()) {
+    LOGE("%s: inlineUnhook requires a single-threaded process", vtable->name);
+    return false;
+  }
+
+  return vtable->unhook(target);
+}
+
+bool inlineBackendSupportsChaining() {
+  const backend::InlineBackendVtable* vtable = acquireInlineBackend();
+  return vtable && (vtable->caps & backend::kCapSupportsChaining) != 0;
+}
+
+bool inlineBackendSupportsUnhook(bool target_unloaded) {
+  const backend::InlineBackendVtable* vtable = activeInlineBackend();
+  if (!vtable || (vtable->caps & backend::kCapSupportsUnhook) == 0 ||
+      !vtable->unhook) {
+    return false;
+  }
+  if (target_unloaded) {
+    return true;
+  }
+  constexpr uint32_t kUnhookSingleThreadCaps =
+      backend::kCapRequiresSingleThread |
+      backend::kCapUnhookRequiresSingleThread;
+  if ((vtable->caps & kUnhookSingleThreadCaps) != 0 &&
+      !process::isSingleThreadedSelf()) {
+    return false;
+  }
+  return true;
 }
 
 }  // namespace znn::hook

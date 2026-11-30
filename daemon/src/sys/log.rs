@@ -19,21 +19,27 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
-use std::ffi::{CString, c_char, c_int};
+use std::ffi::c_int;
+#[cfg(target_os = "android")]
+use std::ffi::{CString, c_char};
 
 pub const INFO: c_int = 4; // info
 pub const WARN: c_int = 5; // warn
 pub const ERROR: c_int = 6; // error
 
+#[cfg(target_os = "android")]
 const TAG: &std::ffi::CStr = c"znndaemon";
+#[cfg(target_os = "android")]
 const FORMAT: &std::ffi::CStr = c"%s";
 
+#[cfg(target_os = "android")]
 // SAFETY: export the __android_log_print
 #[link(name = "log")]
 unsafe extern "C" {
     fn __android_log_print(prio: c_int, tag: *const c_char, fmt: *const c_char, ...) -> c_int;
 }
 
+#[cfg(target_os = "android")]
 pub fn print(prio: c_int, message: &str) {
     let Ok(message) = CString::new(message.replace('\0', " ")) else {
         return;
@@ -42,3 +48,6 @@ pub fn print(prio: c_int, message: &str) {
         __android_log_print(prio, TAG.as_ptr(), FORMAT.as_ptr(), message.as_ptr());
     }
 }
+
+#[cfg(not(target_os = "android"))]
+pub fn print(_prio: c_int, _message: &str) {}

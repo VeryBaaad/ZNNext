@@ -45,7 +45,13 @@ if (HOOKZZ_ARCH STREQUAL "x64")
     list(APPEND HOOKZZ_SOURCES ${HOOKZZ_X86_SOURCES})
 endif ()
 
-list(APPEND HOOKZZ_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/clear-cache-tool.cc")
+list(REMOVE_ITEM HOOKZZ_SOURCES
+    "${HOOKZZ_SOURCE_DIR}/srcxx/InterceptRouting/InterceptRouting.cpp"
+)
+list(APPEND HOOKZZ_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/hookzz_routing_wrap.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/clear-cache-tool.cc"
+)
 
 add_library(hookzz STATIC ${HOOKZZ_SOURCES})
 set_target_properties(hookzz PROPERTIES

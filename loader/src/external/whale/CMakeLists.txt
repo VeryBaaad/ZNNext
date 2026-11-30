@@ -16,21 +16,18 @@ if (ANDROID_ABI STREQUAL "arm64-v8a")
     list(APPEND WHALE_SOURCES
         "${WHALE_SOURCE_DIR}/src/dbi/arm64/decoder_arm64.cc"
         "${WHALE_SOURCE_DIR}/src/dbi/arm64/instruction_rewriter_arm64.cc"
-        "${WHALE_SOURCE_DIR}/src/dbi/arm64/inline_hook_arm64.cc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/znn_whale_arm64.cpp"
     )
 elseif (ANDROID_ABI STREQUAL "armeabi-v7a")
     list(APPEND WHALE_SOURCES
         "${WHALE_SOURCE_DIR}/src/dbi/arm/decoder_arm.cc"
         "${WHALE_SOURCE_DIR}/src/dbi/arm/decoder_thumb.cc"
         "${WHALE_SOURCE_DIR}/src/dbi/arm/instruction_rewriter_arm.cc"
-        "${WHALE_SOURCE_DIR}/src/dbi/arm/inline_hook_arm.cc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/znn_whale_arm.cpp"
     )
 elseif (ANDROID_ABI STREQUAL "x86")
     list(APPEND WHALE_SOURCES
-        "${WHALE_SOURCE_DIR}/src/assembler/x86/assembler_x86.cc"
-        "${WHALE_SOURCE_DIR}/src/assembler/x86/managed_register_x86.cc"
-        "${WHALE_SOURCE_DIR}/src/dbi/x86/inline_hook_x86.cc"
-        "${WHALE_SOURCE_DIR}/src/dbi/x86/instruction_rewriter_x86.cc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/znn_whale_x86.cpp"
         "${WHALE_SOURCE_DIR}/src/dbi/x86/distorm/decoder.c"
         "${WHALE_SOURCE_DIR}/src/dbi/x86/distorm/distorm.c"
         "${WHALE_SOURCE_DIR}/src/dbi/x86/distorm/instructions.c"
@@ -45,8 +42,7 @@ elseif (ANDROID_ABI STREQUAL "x86_64")
     list(APPEND WHALE_SOURCES
         "${WHALE_SOURCE_DIR}/src/assembler/x86_64/assembler_x86_64.cc"
         "${WHALE_SOURCE_DIR}/src/assembler/x86_64/managed_register_x86_64.cc"
-        "${WHALE_SOURCE_DIR}/src/dbi/x86_64/inline_hook_x86_64.cc"
-        "${WHALE_SOURCE_DIR}/src/dbi/x86_64/instruction_rewriter_x86_64.cc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/znn_whale_x86_64.cpp"
         "${WHALE_SOURCE_DIR}/src/dbi/x86/distorm/decoder.c"
         "${WHALE_SOURCE_DIR}/src/dbi/x86/distorm/distorm.c"
         "${WHALE_SOURCE_DIR}/src/dbi/x86/distorm/instructions.c"
@@ -71,6 +67,7 @@ set_target_properties(whale PROPERTIES
 target_include_directories(whale
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
     PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../.."
         "${WHALE_SOURCE_DIR}/src"
         "${WHALE_SOURCE_DIR}/src/assembler/vixl"
 )

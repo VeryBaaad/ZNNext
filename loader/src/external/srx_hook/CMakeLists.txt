@@ -2,8 +2,10 @@ cmake_minimum_required(VERSION 3.22.1)
 
 if (ANDROID_ABI STREQUAL "arm64-v8a")
     set(SRX_HOOK_FFI_RUST_TARGET "aarch64-linux-android")
+    set(SRX_HOOK_FFI_RUST_TARGET_UPPER "AARCH64_LINUX_ANDROID")
 elseif (ANDROID_ABI STREQUAL "x86_64")
     set(SRX_HOOK_FFI_RUST_TARGET "x86_64-linux-android")
+    set(SRX_HOOK_FFI_RUST_TARGET_UPPER "X86_64_LINUX_ANDROID")
 else ()
     message(FATAL_ERROR "srx_hook does not support ${ANDROID_ABI}")
 endif ()
@@ -19,10 +21,15 @@ endif ()
 
 if (CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(SRX_HOOK_FFI_PROFILE "debug")
-    set(SRX_HOOK_FFI_CARGO_FLAGS "")
+    set(SRX_HOOK_FFI_CARGO_FLAGS "--locked")
 else ()
     set(SRX_HOOK_FFI_PROFILE "release")
-    set(SRX_HOOK_FFI_CARGO_FLAGS "--release")
+    set(SRX_HOOK_FFI_CARGO_FLAGS "--locked" "--release")
+endif ()
+
+set(SRX_HOOK_FFI_JOBS_ENV)
+if (ZNN_CARGO_JOBS)
+    set(SRX_HOOK_FFI_JOBS_ENV "CARGO_BUILD_JOBS=${ZNN_CARGO_JOBS}")
 endif ()
 
 set(SRX_HOOK_FFI_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo")
@@ -40,9 +47,13 @@ list(APPEND SRX_HOOK_FFI_SOURCES
 add_custom_command(
     OUTPUT "${SRX_HOOK_FFI_ARCHIVE}"
     COMMAND "${CMAKE_COMMAND}" -E env
+        "--unset=CARGO_ENCODED_RUSTFLAGS"
+        "--unset=RUSTFLAGS"
+        "--unset=CARGO_TARGET_${SRX_HOOK_FFI_RUST_TARGET_UPPER}_RUSTFLAGS"
         "ANDROID_NDK_HOME=${ANDROID_NDK}"
         "ANDROID_NDK_ROOT=${ANDROID_NDK}"
         "CARGO_TARGET_DIR=${SRX_HOOK_FFI_TARGET_DIR}"
+        ${SRX_HOOK_FFI_JOBS_ENV}
         cargo ndk -t "${ANDROID_ABI}" -P "${CMAKE_ANDROID_API}" build
             ${SRX_HOOK_FFI_CARGO_FLAGS}
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

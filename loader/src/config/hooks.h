@@ -21,11 +21,10 @@
 
 #pragma once
 
-#include <string>
+#include "module/plan.h"
 
 namespace znn::config {
 
-void resolveHookEngines(const std::string& inline_name,
-                        const std::string& plt_name);
+void resolveHookEngines(module::Plan& plan);
 
 }  // namespace znn::config

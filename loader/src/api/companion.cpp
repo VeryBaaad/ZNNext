@@ -19,7 +19,10 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
+#include <fcntl.h>
 #include <unistd.h>
+
+#include <mutex>
 
 #include "api/api.h"
 #include "ipc/channel.h"
@@ -36,12 +39,7 @@ int connectDirect(ModuleHandle* h) {
   return fd;
 }
 
-void dropChannel(ModuleHandle* h) {
-  if (h->companion_channel >= 0) {
-    close(h->companion_channel);
-    h->companion_channel = -1;
-  }
-}
+void dropChannel(ModuleHandle* h) { h->companion_channel.closeIfOwned(); }
 
 }  // namespace
 
@@ -51,39 +49,117 @@ int connectCompanion(void* handle) {
 #if defined(__cpp_exceptions)
   try {
 #endif
-    if (h->companion_channel >= 0 &&
-        !ipc::channelUsable(h->companion_channel)) {
-      LOGW("companion: the inherited channel is gone, reconnecting");
-      dropChannel(h);
+    int listen_fd_raw = -1;
+    bool listen_matches = false;
+    uint32_t nonce = 0;
+    pid_t owner_pid = -1;
+    bool claimed_accept = false;
+    {
+      std::unique_lock<std::mutex> lk(h->companion_mutex);
+      const pid_t self_pid = getpid();
+      h->companion_cv.wait(lk, [&] {
+        return !h->companion_accepting || h->listener_owner_pid != self_pid;
+      });
+      if (h->listener_owner_pid != self_pid) {
+        h->companion_accepting = false;
+        h->companion_in_flight_listen_fd.closeIfOwned();
+      }
+
+      if (h->companion_channel.valid() &&
+          (h->listener_owner_pid != self_pid ||
+           !h->companion_channel.matches() ||
+           !ipc::channelUsable(h->companion_channel.fd))) {
+        LOGW("companion: the inherited channel is gone, reconnecting");
+        dropChannel(h);
+      }
+
+      if (h->companion_listen_fd.valid() &&
+          (h->listener_owner_pid != self_pid ||
+           !h->companion_listen_fd.matches() ||
+           !ipc::listenerUsable(h->companion_listen_fd.fd))) {
+        h->companion_listen_fd.closeIfOwned();
+      }
+
+      if (!h->companion_channel.valid() && h->companion_listen_fd.valid()) {
+        h->companion_in_flight_listen_fd = h->companion_listen_fd.release();
+        listen_fd_raw = h->companion_in_flight_listen_fd.fd;
+        listen_matches = h->companion_in_flight_listen_fd.matches();
+        nonce = h->companion_nonce;
+        owner_pid = h->listener_owner_pid;
+        h->companion_accepting = true;
+        claimed_accept = true;
+      }
     }
 
-    if (h->companion_listen_fd >= 0 &&
-        !ipc::listenerUsable(h->companion_listen_fd)) {
-      close(h->companion_listen_fd);
-      h->companion_listen_fd = -1;
+    if (claimed_accept) {
+      struct AcceptGuard {
+        ModuleHandle* handle;
+        bool active = true;
+        ~AcceptGuard() {
+          if (active) {
+            std::lock_guard<std::mutex> lk(handle->companion_mutex);
+            handle->companion_in_flight_listen_fd.closeIfOwned();
+            handle->companion_accepting = false;
+            handle->companion_cv.notify_all();
+          }
+        }
+      } accept_guard{h};
+
+      const int timeout_ms =
+          (owner_pid == getpid()) ? ipc::kChannelAcceptTimeoutMs : 0;
+      const int accepted =
+          (listen_fd_raw >= 0 && listen_matches)
+              ? ipc::acceptChannel(listen_fd_raw, nonce, timeout_ms)
+              : -1;
+      std::lock_guard<std::mutex> lk(h->companion_mutex);
+      h->companion_in_flight_listen_fd.closeIfOwned();
+      if (accepted >= 0) {
+        if (!h->companion_channel.valid()) {
+          h->companion_channel.adopt(accepted);
+        } else {
+          close(accepted);
+        }
+      }
+      h->companion_accepting = false;
+      accept_guard.active = false;
+      h->companion_cv.notify_all();
     }
 
-    if (h->companion_channel < 0 && h->companion_listen_fd >= 0) {
-      h->companion_channel =
-          ipc::acceptChannel(h->companion_listen_fd, h->companion_nonce,
-                             ipc::kChannelAcceptTimeoutMs);
-      close(h->companion_listen_fd);
-      h->companion_listen_fd = -1;
+    int channel_dup = -1;
+    int channel_orig = -1;
+    {
+      std::lock_guard<std::mutex> lk(h->companion_mutex);
+      if (h->companion_channel.valid() && h->companion_channel.matches()) {
+        channel_orig = h->companion_channel.fd;
+        channel_dup = fcntl(channel_orig, F_DUPFD_CLOEXEC, 0);
+      } else if (h->companion_channel.valid()) {
+        dropChannel(h);
+      }
     }
-
-    if (h->companion_channel >= 0) {
+    if (channel_dup >= 0) {
       int module_fd = -1;
       int helper_fd = -1;
-      if (ipc::makePeerPair(&module_fd, &helper_fd) &&
-          ipc::sendFrame(h->companion_channel, ipc::kChannelConnect,
-                         helper_fd)) {
+      if (!ipc::makePeerPair(&module_fd, &helper_fd)) {
+        close(channel_dup);
+        if (module_fd >= 0) close(module_fd);
+        if (helper_fd >= 0) close(helper_fd);
+        LOGW("companion: failed to create socket pair for companion request");
+        return -1;
+      }
+      const bool sent =
+          ipc::sendFrame(channel_dup, ipc::kChannelConnect, helper_fd);
+      close(channel_dup);
+      if (sent) {
         close(helper_fd);
         return module_fd;
       }
       if (module_fd >= 0) close(module_fd);
       if (helper_fd >= 0) close(helper_fd);
       LOGW("companion: the inherited channel is dead, reconnecting");
-      dropChannel(h);
+      std::lock_guard<std::mutex> lk(h->companion_mutex);
+      if (h->companion_channel.fd == channel_orig) {
+        dropChannel(h);
+      }
     }
 
     return connectDirect(h);

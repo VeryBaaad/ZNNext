@@ -28,8 +28,9 @@ extern "C" {
 typedef struct znn_whale_hook znn_whale_hook_t;
 
 znn_whale_hook_t* znn_whale_hook_create(void* target, void* replacement,
-                                        void** trampoline);
-void znn_whale_hook_destroy(znn_whale_hook_t* hook);
+                                        int orig_prot, void** trampoline);
+int znn_whale_hook_unhook(znn_whale_hook_t* hook);
+void znn_whale_hook_retire_unloaded(znn_whale_hook_t* hook);
 
 #ifdef __cplusplus
 }

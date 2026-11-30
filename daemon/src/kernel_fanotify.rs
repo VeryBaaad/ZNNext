@@ -19,6 +19,7 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::os::fd::RawFd;
@@ -26,6 +27,7 @@ use std::path::Path;
 
 use crate::kernel::{EventKind, KernelEvent};
 use crate::log::{logi, logw};
+use crate::procfs;
 use crate::sys::fanotify::{Events, FAN_OPEN_EXEC, Fanotify};
 use crate::sys::fs as raw_fs;
 use crate::targets::Target;
@@ -35,6 +37,7 @@ const MAX_PENDING: usize = 1 << 16;
 
 pub struct FanotifyTracker {
     fanotify: Fanotify,
+    marked_paths: HashSet<String>,
     pending: Vec<u8>,
     reported_error: bool,
 }
@@ -50,28 +53,59 @@ impl FanotifyTracker {
         let fanotify =
             Fanotify::init().map_err(|error| format!("fanotify_init failed: {error}"))?;
 
-        let mut marked = 0usize;
+        let mut marked_paths = HashSet::new();
         for target in targets {
-            if target.by_name {
+            if target.by_name || marked_paths.contains(&target.value) {
                 continue;
             }
             match fanotify.add_path_mark(Path::new(&target.value), FAN_OPEN_EXEC) {
-                Ok(()) => marked += 1,
+                Ok(()) => {
+                    marked_paths.insert(target.value.clone());
+                }
                 Err(error) => logw!(
                     "kernel tracking: cannot mark {} for fanotify exec events: {error}",
                     target.value
                 ),
             }
         }
-        if marked == 0 {
+        if marked_paths.is_empty() {
             return Err("no fanotify path targets".to_owned());
         }
-        logi!("kernel tracking: fanotify exec source ready on {marked} path target(s)");
+        logi!(
+            "kernel tracking: fanotify exec source ready on {} path target(s)",
+            marked_paths.len()
+        );
         Ok(Self {
             fanotify,
+            marked_paths,
             pending: Vec::new(),
             reported_error: false,
         })
+    }
+
+    pub fn sync_targets(&mut self, targets: &[Target]) {
+        let mut added = 0usize;
+        for target in targets {
+            if target.by_name || self.marked_paths.contains(&target.value) {
+                continue;
+            }
+            match self
+                .fanotify
+                .add_path_mark(Path::new(&target.value), FAN_OPEN_EXEC)
+            {
+                Ok(()) => {
+                    self.marked_paths.insert(target.value.clone());
+                    added += 1;
+                }
+                Err(error) => logw!(
+                    "kernel tracking: cannot mark {} for fanotify exec events: {error}",
+                    target.value
+                ),
+            }
+        }
+        if added > 0 {
+            logi!("kernel tracking: added {added} fanotify path target(s)");
+        }
     }
 
     pub fn descriptor(&self) -> RawFd {
@@ -109,7 +143,7 @@ fn emit_records(pending: &[u8], events: &mut Vec<KernelEvent>) -> usize {
         if pid > 0 {
             let filename = fs::read_link(format!("/proc/self/fd/{fd}"))
                 .ok()
-                .map(|path| path.to_string_lossy().into_owned());
+                .map(|path| procfs::strip_deleted_suffix(path.to_string_lossy().into_owned()));
             events.push(KernelEvent {
                 kind: EventKind::Exec,
                 pid,

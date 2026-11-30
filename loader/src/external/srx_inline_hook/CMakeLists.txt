@@ -2,8 +2,10 @@ cmake_minimum_required(VERSION 3.22.1)
 
 if (ANDROID_ABI STREQUAL "arm64-v8a")
     set(SRX_INLINE_HOOK_FFI_RUST_TARGET "aarch64-linux-android")
+    set(SRX_INLINE_HOOK_FFI_RUST_TARGET_UPPER "AARCH64_LINUX_ANDROID")
 elseif (ANDROID_ABI STREQUAL "x86_64")
     set(SRX_INLINE_HOOK_FFI_RUST_TARGET "x86_64-linux-android")
+    set(SRX_INLINE_HOOK_FFI_RUST_TARGET_UPPER "X86_64_LINUX_ANDROID")
 else ()
     message(FATAL_ERROR "srx_inline_hook does not support ${ANDROID_ABI}")
 endif ()
@@ -13,20 +15,24 @@ if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/srx_inline_hook/Cargo.toml")
         "srx_inline_hook submodule is missing; run git submodule update --init --recursive")
 endif ()
 
-set(SRX_INLINE_HOOK_FFI_PLATFORM 31)
+if (NOT CMAKE_ANDROID_API)
+    set(CMAKE_ANDROID_API 21)
+endif ()
+set(SRX_INLINE_HOOK_FFI_PLATFORM "${CMAKE_ANDROID_API}")
 
 set(SRX_INLINE_HOOK_FFI_RUSTFLAGS "-C force-frame-pointers=yes")
-if (DEFINED ENV{RUSTFLAGS} AND NOT "$ENV{RUSTFLAGS}" STREQUAL "")
-    set(SRX_INLINE_HOOK_FFI_RUSTFLAGS
-        "$ENV{RUSTFLAGS} -C force-frame-pointers=yes")
-endif ()
 
 if (CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(SRX_INLINE_HOOK_FFI_PROFILE "debug")
-    set(SRX_INLINE_HOOK_FFI_CARGO_FLAGS "")
+    set(SRX_INLINE_HOOK_FFI_CARGO_FLAGS "--locked")
 else ()
     set(SRX_INLINE_HOOK_FFI_PROFILE "release")
-    set(SRX_INLINE_HOOK_FFI_CARGO_FLAGS "--release")
+    set(SRX_INLINE_HOOK_FFI_CARGO_FLAGS "--locked" "--release")
+endif ()
+
+set(SRX_INLINE_HOOK_FFI_JOBS_ENV)
+if (ZNN_CARGO_JOBS)
+    set(SRX_INLINE_HOOK_FFI_JOBS_ENV "CARGO_BUILD_JOBS=${ZNN_CARGO_JOBS}")
 endif ()
 
 set(SRX_INLINE_HOOK_FFI_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo")
@@ -46,10 +52,14 @@ list(APPEND SRX_INLINE_HOOK_FFI_SOURCES
 add_custom_command(
     OUTPUT "${SRX_INLINE_HOOK_FFI_ARCHIVE}"
     COMMAND "${CMAKE_COMMAND}" -E env
+        "--unset=CARGO_ENCODED_RUSTFLAGS"
+        "--unset=RUSTFLAGS"
+        "--unset=CARGO_TARGET_${SRX_INLINE_HOOK_FFI_RUST_TARGET_UPPER}_RUSTFLAGS"
         "ANDROID_NDK_HOME=${ANDROID_NDK}"
         "ANDROID_NDK_ROOT=${ANDROID_NDK}"
         "CARGO_TARGET_DIR=${SRX_INLINE_HOOK_FFI_TARGET_DIR}"
         "RUSTFLAGS=${SRX_INLINE_HOOK_FFI_RUSTFLAGS}"
+        ${SRX_INLINE_HOOK_FFI_JOBS_ENV}
         cargo ndk -t "${ANDROID_ABI}" -P "${SRX_INLINE_HOOK_FFI_PLATFORM}" build
             ${SRX_INLINE_HOOK_FFI_CARGO_FLAGS}
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

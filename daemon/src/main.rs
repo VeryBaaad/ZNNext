@@ -59,6 +59,10 @@ mod zn;
 fn main() {
     let matches = ctl::command().get_matches();
 
+    if ctl::is_companion_helper(&matches) {
+        companion::run_from_stdin();
+    }
+
     if let Some(arguments) = ctl::ctl_arguments(&matches) {
         std::process::exit(ctl::ctl_main(&arguments));
     }
@@ -73,13 +77,16 @@ fn main() {
 
     let module_dir = ctl::module_dir(&matches).unwrap_or_else(ctl::module_dir_of_self);
 
-    if let Err(error) = machikado::verify_module(&module_dir) {
-        crate::log::loge!("module verification failed: {error}");
-        machikado::restore_prop(&module_dir);
-        std::process::exit(1);
-    }
+    let verified = match machikado::verify_module_open(&module_dir) {
+        Ok(verified) => verified,
+        Err(error) => {
+            crate::log::loge!("module verification failed: {error}");
+            machikado::restore_prop(&module_dir);
+            std::process::exit(1);
+        }
+    };
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3000);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(15_000);
     let mut reported = false;
     while let Some(pid) = procfs::find_daemon_pid() {
         if !reported {
@@ -95,5 +102,5 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    daemon::Daemon::new(module_dir, handoff.as_deref()).run();
+    daemon::Daemon::new(module_dir, handoff.as_deref(), verified).run();
 }
