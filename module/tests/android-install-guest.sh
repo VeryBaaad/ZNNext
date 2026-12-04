@@ -32,21 +32,50 @@ staged=/data/adb/modules_update/zygisknextsu
 config=/data/adb/zygisknextsu/config
 primary=$(getprop ro.product.cpu.abi)
 case $primary in
-  x86 | x86_64)
+  x86_64)
     lib32=x86
     lib64=x86_64
+    machikado_member=machikado.x64
     ;;
   arm64-v8a)
     lib32=armeabi-v7a
     lib64=$primary
+    machikado_member=machikado.arm64
+    ;;
+  armeabi-v7a)
+    lib32=$primary
+    lib64=$primary
+    machikado_member=machikado.arm
+    ;;
+  armeabi)
+    lib32=$primary
+    lib64=$primary
+    machikado_member=machikado.armeabi
+    ;;
+  x86)
+    lib32=$primary
+    lib64=$primary
+    machikado_member=machikado.x86
+    ;;
+  riscv64)
+    lib32=$primary
+    lib64=$primary
+    machikado_member=machikado.riscv64
+    ;;
+  mips)
+    lib32=$primary
+    lib64=$primary
+    machikado_member=machikado.mips
     ;;
   mips64)
     lib32=mips
     lib64=$primary
+    machikado_member=machikado.mips64
     ;;
   *)
     lib32=$primary
     lib64=$primary
+    machikado_member=machikado.$primary
     ;;
 esac
 
@@ -57,6 +86,12 @@ install_zip() (
   install_module
 )
 
+zip_has_member() {
+  escaped=$(printf '%s' "$2" | sed 's/[.[\*^$()+?{|]/\\&/g')
+  unzip -l "$1" "$2" >/dev/null 2>&1 &&
+    unzip -l "$1" "$2" 2>/dev/null | grep -Eq "(^|[[:space:]])${escaped}$"
+}
+
 check_member() {
   unzip -p "$1" "$2" >"$work/expected"
   cmp "$work/expected" "$3"
@@ -66,11 +101,38 @@ check_payload() {
   check_member "$1" module.prop "$2/module.prop.orig"
   check_member "$1" post-fs-data.sh "$2/post-fs-data.sh"
   check_member "$1" "bin/$primary/znnd" "$2/bin/znnd"
-  check_member "$1" "lib/$lib32/libzn_loader.so" "$2/lib/libzn_loader.so"
+  if [ "$lib32" != "$lib64" ] && zip_has_member "$1" "bin/$lib32/znnd"; then
+    check_member "$1" "bin/$lib32/znnd" "$2/bin/znnd32"
+    test "$(stat -c '%u:%g:%a' "$2/bin/znnd32")" = 0:0:755
+  fi
+  check_member "$1" "$machikado_member" "$2/machikado"
+  check_member "$1" mazoku "$2/mazoku"
+  test "$(stat -c '%u:%g:%a' "$2/machikado")" = 0:0:644
+  test "$(stat -c '%u:%g:%a' "$2/mazoku")" = 0:0:644
+  test "$(stat -c '%s' "$2/mazoku")" -eq 96
+  test "$(stat -c '%s' "$2/machikado")" -eq 96
+  if [ "$lib32" = "$lib64" ] || zip_has_member "$1" "lib/$lib32/libzn_loader.so"; then
+    check_member "$1" "lib/$lib32/libzn_loader.so" "$2/lib/libzn_loader.so"
+    test -d "$2/lib/plugins"
+    test "$(stat -c '%u:%g:%a' "$2/lib/libzn_loader.so")" = 0:0:644
+  fi
   check_member "$1" "lib/$lib64/libzn_loader.so" "$2/lib64/libzn_loader.so"
+  test -d "$2/lib64/plugins"
+  case $lib64 in
+    mips | mips64) ;;
+    armeabi)
+      check_member "$1" "lib/$lib64/plugins/libzn_plt_xhook.so" "$2/lib64/plugins/libzn_plt_xhook.so"
+      test "$(stat -c '%u:%g:%a' "$2/lib64/plugins/libzn_plt_xhook.so")" = 0:0:644
+      ;;
+    *)
+      check_member "$1" "lib/$lib64/plugins/libzn_plt_lsplt.so" "$2/lib64/plugins/libzn_plt_lsplt.so"
+      test "$(stat -c '%u:%g:%a' "$2/lib64/plugins/libzn_plt_lsplt.so")" = 0:0:644
+      ;;
+  esac
   check_member "$1" webroot/index.html "$2/webroot/index.html"
+  test "$(stat -c '%u:%g:%a' "$2/webroot/index.html")" = 0:0:644
+  test -z "$(find "$2" -type l)"
   test "$(stat -c '%u:%g:%a' "$2/bin/znnd")" = 0:0:755
-  test "$(stat -c '%u:%g:%a' "$2/lib/libzn_loader.so")" = 0:0:644
   test "$(stat -c '%u:%g:%a' "$2/lib64/libzn_loader.so")" = 0:0:644
 }
 
@@ -105,6 +167,32 @@ test ! -e "$staged"
 check_member "$initial" module.prop "$active/module.prop"
 check_payload "$initial" "$active"
 cmp "$work/expected-config" "$config"
+
+if [ -f "$work/symlink-webroot.zip" ]; then
+  if install_zip "$work/symlink-webroot.zip" >"$work/rejected-symlink.log" 2>&1; then
+    echo "Installer accepted a symlink archive" >&2
+    exit 1
+  fi
+  if ! grep -F 'Symlink not allowed' "$work/rejected-symlink.log"; then
+    cat "$work/rejected-symlink.log" >&2
+    exit 1
+  fi
+  test ! -e "$staged"
+  check_payload "$initial" "$active"
+fi
+
+if [ -f "$work/traversal.zip" ]; then
+  if install_zip "$work/traversal.zip" >"$work/rejected-traversal.log" 2>&1; then
+    echo "Installer accepted a path-traversal archive" >&2
+    exit 1
+  fi
+  if ! grep -F 'Unsafe path in archive' "$work/rejected-traversal.log"; then
+    cat "$work/rejected-traversal.log" >&2
+    exit 1
+  fi
+  test ! -e "$staged"
+  check_payload "$initial" "$active"
+fi
 
 install_valid "$upgrade"
 check_payload "$initial" "$active"

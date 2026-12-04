@@ -25,93 +25,81 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <string>
 
 namespace znn::hook::backend {
 
-struct PltTarget {
-  std::string maps_path;
-  std::string linker_path;
-  dev_t dev = 0;
-  ino_t inode = 0;
-  uintptr_t base = 0;
-  uintptr_t load_bias = 0;
-  uintptr_t file_offset = 0;
-  size_t file_size = 0;
+constexpr uint32_t kBackendAbiVersion = 4;
+
+enum BackendCaps : uint32_t {
+  kCapNone = 0,
+  kCapSupportsUnhook = 1u << 0,
+  kCapRequiresSingleThread = 1u << 1,
+  kCapSupportsChaining = 1u << 2,
+  kCapUnhookRequiresSingleThread = 1u << 3,
 };
 
-bool dobbyHook(void* target, void* replacement, void** original);
-bool dobbyUnhook(void* target);
+struct HostServices {
+  uint32_t abi_version;
+  bool (*make_code_pages_writable)(uintptr_t code_addr, size_t span,
+                                   int orig_prot, bool keep_exec);
+  bool (*apply_code_page_protection)(uintptr_t code_addr, size_t span,
+                                     int orig_prot, bool is_unhook,
+                                     bool release_writer);
+  bool (*find_memory_protection)(uintptr_t addr, size_t len, int* out_prot,
+                                 bool* out_exec, bool require_uniform);
+  size_t (*query_executable_span)(uintptr_t addr, size_t max_len,
+                                  int* out_prot);
+  const void* (*current_caller_owner)();
+  bool (*record_code_entry_bti)(uintptr_t code_addr);
+  bool (*patch_got_slots)(const uintptr_t* slots, size_t count, void* value,
+                          bool require_expected, void* expected_value,
+                          bool allow_compat_exec, void** out_first_old);
+  bool (*write_code_bytes)(uintptr_t code_addr, const void* data, size_t len,
+                           int orig_prot, bool is_unhook);
+  bool (*check_arm64_relocated_bti_safety)(uintptr_t code_addr,
+                                           size_t patch_bytes);
+};
 
-bool shadowhookInit();
-bool shadowhookHook(void* target, void* replacement, void** original);
-bool shadowhookUnhook(void* target);
+struct PltTarget {
+  const char* maps_path;
+  const char* linker_path;
+  dev_t dev;
+  uint64_t inode;
+  uintptr_t caller_base;
+  uintptr_t base;
+  uintptr_t load_bias;
+  uintptr_t vma_start;
+  uintptr_t vma_end;
+  uint64_t file_offset;
+  size_t file_size;
+};
 
-bool rv64hookHook(void* target, void* replacement, void** original);
-bool rv64hookUnhook(void* target);
+struct InlineBackendVtable {
+  uint32_t abi_version;
+  uint32_t caps;
+  const char* name;
+  bool (*init)();
+  // original may be nullptr.
+  bool (*hook)(void* target, void* replacement, void** original);
+  bool (*unhook)(void* target);
+};
 
-bool and64inlinehookInit();
-bool and64inlinehookHook(void* target, void* replacement, void** original);
-bool and64inlinehookUnhook(void* target);
-
-bool fridaGumInit();
-bool fridaGumHook(void* target, void* replacement, void** original);
-bool fridaGumUnhook(void* target);
-
-bool hookzzHook(void* target, void* replacement, void** original);
-bool hookzzUnhook(void* target);
-
-bool urhookHook(void* target, void* replacement, void** original);
-bool urhookUnhook(void* target);
-
-bool whaleHook(void* target, void* replacement, void** original);
-bool whaleUnhook(void* target);
-
-bool baaadhookHook(void* target, void* replacement, void** original);
-bool baaadhookUnhook(void* target);
-
-bool yukiihookHook(void* target, void* replacement, void** original);
-bool yukiihookUnhook(void* target);
-
-bool sandhookInit();
-bool sandhookHook(void* target, void* replacement, void** original);
-bool sandhookUnhook(void* target);
-
-bool srxinlinehookInit();
-bool srxinlinehookHook(void* target, void* replacement, void** original);
-bool srxinlinehookUnhook(void* target);
-
-bool lspltHook(const PltTarget& target, const char* symbol, void* replacement,
+struct PltBackendVtable {
+  uint32_t abi_version;
+  uint32_t caps;
+  const char* name;
+  bool (*init)();
+  // replacement is never nullptr; original may be nullptr.
+  bool (*hook)(const PltTarget* target, const char* symbol, void* replacement,
                void** original);
+};
 
-bool bytehookInit();
-bool bytehookHook(const PltTarget& target, const char* symbol,
-                  void* replacement, void** original);
+constexpr char kInlineBackendQuerySymbol[] = "znn_inline_backend_query";
+constexpr char kPltBackendQuerySymbol[] = "znn_plt_backend_query";
+constexpr char kBackendBindHostSymbol[] = "znn_backend_bind_host";
 
-bool xhookHook(const PltTarget& target, const char* symbol, void* replacement,
-               void** original);
-
-bool pltiHook(const PltTarget& target, const char* symbol, void* replacement,
-              void** original);
-
-bool plthookHook(const PltTarget& target, const char* symbol, void* replacement,
-                 void** original);
-
-bool urhookPltHook(const PltTarget& target, const char* symbol,
-                   void* replacement, void** original);
-
-bool baaadhookPltHook(const PltTarget& target, const char* symbol,
-                      void* replacement, void** original);
-
-bool yukipltHook(const PltTarget& target, const char* symbol, void* replacement,
-                 void** original);
-
-bool profiloInit();
-bool profiloHook(const PltTarget& target, const char* symbol, void* replacement,
-                 void** original);
-
-bool srxhookInit();
-bool srxhookPltHook(const PltTarget& target, const char* symbol,
-                    void* replacement, void** original);
+using InlineBackendQueryFn = const InlineBackendVtable* (*)();
+using PltBackendQueryFn = const PltBackendVtable* (*)();
+using BackendBindHostFn = void (*)(const HostServices* host);
 
 }  // namespace znn::hook::backend

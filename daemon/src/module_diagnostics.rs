@@ -27,7 +27,7 @@ use std::{fs, io, path::Path};
 
 use serde_json::{Value, json, value::RawValue};
 
-use crate::targets::{declarations, module_library_path, read_prop};
+use crate::targets::{declarations, is_excluded_module_id, module_library_path, read_prop};
 use presence::ProcessSnapshot;
 pub(crate) use presence::declaration_fingerprint;
 
@@ -118,7 +118,7 @@ pub fn include_diagnostics(
             continue;
         };
         let dir = entry.path();
-        if id.starts_with('.')
+        if is_excluded_module_id(&id)
             || dir.join("remove").exists()
             || !dir.join("zn_modules.txt").is_file()
         {

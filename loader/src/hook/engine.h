@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include "hook/backend.h"
+
 namespace znn::hook {
 
 enum class InlineEngine {
@@ -38,6 +40,7 @@ enum class InlineEngine {
   kSrxInlineHook,
   kDisable
 };
+
 enum class PltEngine {
   kLsplt,
   kByteHook,
@@ -51,6 +54,7 @@ enum class PltEngine {
   kSrxHook,
   kDisable
 };
+
 const char* inlineEngineName(InlineEngine e);
 const char* pltEngineName(PltEngine e);
 
@@ -65,10 +69,21 @@ bool parsePltEngine(const char* name, PltEngine* out);
 
 InlineEngine inlineEngine();
 PltEngine pltEngine();
-void setInlineEngine(InlineEngine e);
-void setPltEngine(PltEngine e);
 
-void ensureInlineEngineReady();
-void ensurePltEngineReady();
+void configureHookEngines(InlineEngine inline_engine, int inline_fd,
+                          InlineEngine inline_fallback, int inline_fallback_fd,
+                          PltEngine plt_engine, int plt_fd,
+                          PltEngine plt_fallback, int plt_fallback_fd);
+
+void releaseUnusedStagedFds();
+
+void engineAtforkPrepare();
+void engineAtforkParent();
+void engineAtforkChild();
+
+const backend::InlineBackendVtable* acquireInlineBackend();
+const backend::InlineBackendVtable* activeInlineBackend();
+
+const backend::PltBackendVtable* acquirePltBackend();
 
 }  // namespace znn::hook

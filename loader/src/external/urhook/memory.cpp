@@ -26,18 +26,9 @@
 #include <cstdio>
 #include <cstring>
 
+#include "process/self.h"
+
 namespace ur::memory {
-namespace {
-
-int permsToProt(const char* perms) {
-  int prot = 0;
-  if (perms[0] == 'r') prot |= PROT_READ;
-  if (perms[1] == 'w') prot |= PROT_WRITE;
-  if (perms[2] == 'x') prot |= PROT_EXEC;
-  return prot;
-}
-
-}  // namespace
 
 bool read(uintptr_t address, void* buffer, size_t size) {
   if (!address || !buffer) return false;
@@ -52,53 +43,44 @@ bool write(uintptr_t address, const void* buffer, size_t size) {
 }
 
 bool protect(uintptr_t address, size_t size, int prot) {
-  const long page_size = sysconf(_SC_PAGESIZE);
-  if (page_size <= 0) return false;
-
-  const uintptr_t page_mask = static_cast<uintptr_t>(page_size) - 1;
-  const uintptr_t page_start = address & ~page_mask;
-  const size_t total_size = size + (address - page_start);
-  const size_t aligned_size = (total_size + page_mask) & ~page_mask;
-  return mprotect(reinterpret_cast<void*>(page_start), aligned_size, prot) == 0;
+  uintptr_t page_start = 0;
+  size_t page_len = 0;
+  if (!znn::process::computePageRange(address, size, &page_start, &page_len)) {
+    return false;
+  }
+  return mprotect(reinterpret_cast<void*>(page_start), page_len, prot) == 0;
 }
 
 void flush_instruction_cache(uintptr_t address, size_t size) {
+  if (address == 0 || size == 0) return;
   char* start = reinterpret_cast<char*>(address);
-  char* end = start + size;
-
-  asm volatile("dsb ish" : : : "memory");
-
-  long cache_line_size = sysconf(_SC_LEVEL1_ICACHE_LINESIZE);
-  if (cache_line_size <= 0) cache_line_size = 64;
-  for (char* p = start; p < end; p += cache_line_size) {
-    asm volatile("ic ivau, %0" : : "r"(p) : "memory");
-  }
-
-  asm volatile("dsb ish" : : : "memory");
+  __builtin___clear_cache(start, start + size);
+#if defined(__aarch64__)
   asm volatile("isb" : : : "memory");
+#endif
 }
 
 bool find_mapped_region(uintptr_t address, MappedRegion& region) {
-  FILE* file = fopen("/proc/self/maps", "r");
+  FILE* file = fopen("/proc/self/maps", "re");
   if (!file) return false;
 
-  char line[1024];
+  char line[2048];
   bool found = false;
   while (!found && fgets(line, sizeof(line), file)) {
     unsigned long start = 0;
     unsigned long end = 0;
     unsigned long offset = 0;
-    unsigned long inode = 0;
+    unsigned long long inode = 0;
     char perms[8] = {};
     char dev[16] = {};
     int path_offset = 0;
-    if (sscanf(line, "%lx-%lx %7s %lx %15s %lu %n", &start, &end, perms,
+    if (sscanf(line, "%lx-%lx %7s %lx %15s %llu %n", &start, &end, perms,
                &offset, dev, &inode, &path_offset) < 6) {
       continue;
     }
     if (address < start || address >= end) continue;
 
-    const char* path = line + path_offset;
+    const char* path = path_offset > 0 ? (line + path_offset) : "";
     while (*path == ' ' || *path == '\t') ++path;
     size_t length = strlen(path);
     while (length > 0 &&
@@ -120,31 +102,58 @@ bool find_mapped_region(uintptr_t address, MappedRegion& region) {
 
 bool atomic_patch(uintptr_t address, const uint8_t* patch_code,
                   size_t patch_size) {
+  if (!patch_code) return false;
   if (patch_size == 0) return true;
+  if (patch_size > 4 && !znn::process::isSingleThreadedSelf()) return false;
 
-  int original_prot = PROT_READ | PROT_EXEC;
-  MappedRegion region;
-  if (find_mapped_region(address, region)) {
-    const int prot = permsToProt(region.perms.c_str());
-    if (prot != 0) original_prot = prot;
-  }
-
-  if (!protect(address, patch_size, PROT_READ | PROT_WRITE | PROT_EXEC)) {
+  int original_prot = 0;
+  bool exec = false;
+  if (!znn::process::findMemoryProtection(address, patch_size, &original_prot,
+                                          &exec) ||
+      !exec) {
     return false;
   }
 
-  if (patch_size > 4 && !write(address + 4, patch_code + 4, patch_size - 4)) {
-    protect(address, patch_size, original_prot);
-    return false;
+  const bool single_threaded = znn::process::isSingleThreadedSelf();
+  const bool keep_exec = (original_prot & PROT_EXEC) != 0;
+  (void)znn::process::recordCodeEntryBti(address);
+  // Keep PROT_EXEC across file-backed COW patching first so SELinux enforcing
+  // does not deny re-enabling PROT_EXEC with FILE__EXECMOD; fall back to RW
+  // only when single-threaded on strict W^X kernels.
+  bool made_writable = znn::process::makeCodePagesWritable(
+      address, patch_size, original_prot, keep_exec);
+  if (!made_writable && single_threaded) {
+    made_writable = znn::process::makeCodePagesWritable(address, patch_size,
+                                                        original_prot, false);
   }
-  if (!write(address, patch_code, 4)) {
-    protect(address, patch_size, original_prot);
+  if (!made_writable) {
     return false;
   }
 
-  protect(address, patch_size, original_prot);
+  if (patch_size == 4 && (address % 4) == 0) {
+    uint32_t insn = 0;
+    memcpy(&insn, patch_code, sizeof(insn));
+    __atomic_store_n(reinterpret_cast<uint32_t*>(address), insn,
+                     __ATOMIC_RELEASE);
+  } else {
+    if (patch_size > 4) {
+      memcpy(reinterpret_cast<void*>(address + 4), patch_code + 4,
+             patch_size - 4);
+    }
+    if ((address % 4) == 0 && patch_size >= 4) {
+      uint32_t insn = 0;
+      memcpy(&insn, patch_code, sizeof(insn));
+      __atomic_store_n(reinterpret_cast<uint32_t*>(address), insn,
+                       __ATOMIC_RELEASE);
+    } else {
+      memcpy(reinterpret_cast<void*>(address), patch_code,
+             patch_size < 4 ? patch_size : 4);
+    }
+  }
+
   flush_instruction_cache(address, patch_size);
-  return true;
+  return znn::process::applyCodePageProtection(address, patch_size,
+                                               original_prot, false, true);
 }
 
 }  // namespace ur::memory

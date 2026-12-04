@@ -21,12 +21,105 @@
 
 #pragma once
 
+#include <sys/types.h>
+
+#include <cstddef>
+#include <cstdint>
 #include <string>
+#include <vector>
+
+#include "hook/backend.h"
 
 namespace znn::process {
+
+const hook::backend::HostServices* hostServices();
+
+void bindHostServices(const hook::backend::HostServices* host);
+
+void setCurrentHookCallerOwner(const void* owner);
+
+const void* currentHookCallerOwner();
+
+struct MapEntry {
+  uintptr_t start = 0;
+  uintptr_t end = 0;
+  uint64_t offset = 0;
+  dev_t dev = 0;
+  uint64_t inode = 0;
+  uint8_t perms = 0;
+  bool is_private = false;
+  std::string path;
+};
 
 std::string exePath();
 
 std::string exeName();
+
+bool isSpawnerProcess();
+
+std::vector<MapEntry> parseMaps(const std::string& pid);
+
+std::vector<MapEntry> parseMapsPath(const std::string& path);
+
+bool isSingleThreadedSelf();
+
+bool withinSinglePage(uintptr_t addr, size_t len);
+
+bool computePageRange(uintptr_t addr, size_t len, uintptr_t* out_begin,
+                      size_t* out_len);
+
+bool makeCodePagesWritable(uintptr_t code_addr, size_t span, int orig_prot,
+                           bool keep_exec = true);
+
+bool recordCodeEntryBti(uintptr_t code_addr);
+
+bool applyCodePageProtection(uintptr_t code_addr, size_t span, int orig_prot,
+                             bool is_unhook = false,
+                             bool release_writer = true);
+
+bool writeCodeBytes(uintptr_t code_addr, const void* data, size_t len,
+                    int orig_prot, bool is_unhook = false);
+
+bool probeAnonymousExecmem();
+
+bool probeAnonymousRwx();
+
+bool checkArm64RelocatedBtiSafety(uintptr_t code_addr, size_t patch_bytes);
+
+bool patchGotSlots(const uintptr_t* slots, size_t count, void* value,
+                   bool require_expected = false,
+                   void* expected_value = nullptr,
+                   bool allow_compat_exec = true,
+                   void** out_first_old = nullptr);
+
+bool findMemoryProtection(uintptr_t addr, size_t len, int* out_prot,
+                          bool* out_exec = nullptr,
+                          bool require_uniform = true);
+
+size_t queryExecutableSpan(uintptr_t addr, size_t max_len,
+                           int* out_prot = nullptr);
+
+void btiAtforkPrepare();
+void btiAtforkParent();
+void btiAtforkChild();
+
+bool pathHasDuplicateHeaderMapping(const char* path, uintptr_t expected_base,
+                                   uint64_t expected_offset = 0,
+                                   uintptr_t self_vma_start = 0,
+                                   uintptr_t self_vma_end = 0,
+                                   size_t file_size = 0);
+
+bool hasDuplicateBasenameHeaderMapping(const char* linker_path,
+                                       uintptr_t expected_base,
+                                       uint64_t expected_offset = 0,
+                                       uintptr_t self_vma_start = 0,
+                                       uintptr_t self_vma_end = 0,
+                                       size_t file_size = 0);
+
+bool hasDuplicateInodeMapping(dev_t dev, uint64_t inode,
+                              uintptr_t expected_base,
+                              uint64_t expected_offset = 0,
+                              uintptr_t self_vma_start = 0,
+                              uintptr_t self_vma_end = 0, size_t file_size = 0);
 
 }  // namespace znn::process

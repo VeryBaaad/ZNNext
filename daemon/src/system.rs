@@ -19,15 +19,15 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
-use std::io::{BufRead, BufReader};
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::sys::fs as raw_fs;
-use crate::sys::{page, prop};
+use crate::sys::{page, poll, prop};
 
 /// Upper bound on how long a helper may take to answer; past it the probe is
 /// abandoned so a misbehaving helper cannot hold up the daemon.
@@ -138,6 +138,8 @@ pub fn collect() -> SystemInfo {
 /// every copy of the helper's stdout to close, so a helper that leaves a
 /// process behind would stall the daemon for good.
 fn first_line(binary: &str, argument: &str) -> String {
+    const MAX_LINE_BYTES: usize = 4096;
+
     let Ok(mut child) = Command::new(binary)
         .arg(argument)
         .stdin(Stdio::null())
@@ -147,24 +149,58 @@ fn first_line(binary: &str, argument: &str) -> String {
     else {
         return String::new();
     };
-    let Some(stdout) = child.stdout.take() else {
+    let Some(mut stdout) = child.stdout.take() else {
         let _ = child.wait();
         return String::new();
     };
 
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let mut line = String::new();
-        let _ = BufReader::new(stdout).read_line(&mut line);
-        let _ = sender.send(line);
-    });
-    let line = receiver.recv_timeout(PROBE_TIMEOUT).unwrap_or_default();
+    let fd = stdout.as_raw_fd();
+    let _ = raw_fs::set_nonblocking(fd, true);
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let mut line = Vec::new();
+    let mut chunk = [0u8; 256];
+
+    'read: loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let timeout_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
+        match poll::poll_readable(&[fd], timeout_ms) {
+            Ok(ready) if ready.is_empty() => break,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break 'read,
+                Ok(read) => {
+                    if let Some(newline) = chunk[..read].iter().position(|&byte| byte == b'\n') {
+                        line.extend_from_slice(&chunk[..newline]);
+                        break 'read;
+                    }
+                    let take = read.min(MAX_LINE_BYTES.saturating_sub(line.len()));
+                    line.extend_from_slice(&chunk[..take]);
+                    if line.len() >= MAX_LINE_BYTES {
+                        break 'read;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => break 'read,
+            }
+        }
+    }
+    drop(stdout);
 
     if child.try_wait().ok().flatten().is_none() {
         let _ = child.kill();
     }
     let _ = child.wait();
-    line.trim_end_matches(['\n', '\r']).to_owned()
+    String::from_utf8_lossy(&line)
+        .trim_end_matches(['\n', '\r'])
+        .to_owned()
 }
 
 pub fn run_helper(binary: &str, arguments: &[&str], environment: &[(&str, &str)]) -> bool {

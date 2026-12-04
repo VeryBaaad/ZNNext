@@ -38,33 +38,36 @@ constexpr int kNameWriting = 1;
 constexpr int kNameReady = 2;
 
 using ForkFn = pid_t (*)();
-using SetcontextFn = int (*)(uid_t uid, int is_system_server,
+using SetcontextFn = int (*)(uid_t uid, bool is_system_server,
                              const char* se_info, const char* pkg_name);
 using SetnameFn = int (*)(pthread_t thread, const char* name);
 
 struct SpawnerImage {
   dev_t dev = 0;
-  ino_t inode = 0;
+  uint64_t inode = 0;
   uintptr_t base = 0;
 };
 
 // forked children inherit
 struct State {
-  bool active = false;
+  std::atomic<bool> active{false};
+  std::atomic<bool> is_spawner{true};
   ZygiskNextHyosModule modules[kMaxModules] = {};
   std::atomic<int> module_count{0};
-  bool in_child = false;
-  bool atfork_registered = false;
+  std::atomic<bool> in_child{false};
+  std::atomic<pid_t> spawner_pid{0};
+  std::atomic<pid_t> child_pid{0};
   std::atomic<bool> fired{false};  // delivered already, once
-  bool warned = false;
-  bool plt_fork_tried = false;
-  bool plt_ctx_tried = false;
-  std::atomic<ForkFn> orig_fork{nullptr};
-  std::atomic<SetcontextFn> orig_setcontext{nullptr};
-  std::atomic<SetnameFn> orig_setname{nullptr};
+  std::atomic<bool> warned{false};
+  std::atomic<bool> plt_fork_tried{false};
+  std::atomic<bool> plt_ctx_tried{false};
+  std::atomic<bool> inline_ctx_active{false};
+  std::atomic<bool> inline_setname_active{false};
+  void* orig_fork = nullptr;
+  void* orig_setcontext = nullptr;
+  void* orig_setname = nullptr;
   std::atomic<ForkFn> fallback_fork{nullptr};
   std::atomic<SetcontextFn> fallback_setcontext{nullptr};
-  std::atomic<SetnameFn> fallback_setname{nullptr};
   SpawnerImage spawner{};
   char captured_name[256] = {};
   std::atomic<int> name_state{kNameEmpty};

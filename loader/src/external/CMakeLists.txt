@@ -5,14 +5,7 @@ if (LSPLT_STANDALONE)
     find_package(cxx REQUIRED CONFIG)
 endif ()
 
-if (ANDROID_ABI STREQUAL "riscv64")
-	set(ANDROID_PLATFORM "android-35")
-endif ()
-
-option(LSPLT_BUILD_SHARED "Build LSPlt as a shared library" OFF)
-if (NOT ZNN_LEGACY)
-    add_subdirectory(lsplt/lsplt/src/main/jni)
-endif ()
+set(BUILD_SHARED_LIBS OFF)
 
 if (NOT ZNN_LEGACY AND (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "armeabi-v7a"))
     enable_language(ASM)
@@ -43,13 +36,17 @@ if (NOT ZNN_LEGACY AND (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL
         ${SHADOWHOOK_SRC}/third_party/bsd
         ${SHADOWHOOK_SRC}/third_party/lss
     )
-    target_compile_options(shadowhook PRIVATE -w)
+    target_compile_options(shadowhook PRIVATE
+        -w
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-funwind-tables>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-fasynchronous-unwind-tables>")
 endif ()
 
 if (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "armeabi-v7a" OR ANDROID_ABI STREQUAL "armeabi")
     enable_language(ASM)
     set(SANDHOOK_SRC ${CMAKE_CURRENT_SOURCE_DIR}/sandhook/nativehook/src/main/cpp)
     set(SANDHOOK_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/sandhook_wrap.cpp
         ${SANDHOOK_SRC}/sandhook_native.cpp
         ${SANDHOOK_SRC}/decoder/decoder.cpp
         ${SANDHOOK_SRC}/relocate/code_relocate.cpp
@@ -63,7 +60,7 @@ if (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "armeabi-v7a" OR AN
         set(SANDHOOK_ARCH "arm64")
         list(APPEND SANDHOOK_SOURCES
             ${SANDHOOK_SRC}/archs/arm/arm64/assembler/assembler_arm64.cpp
-            ${SANDHOOK_SRC}/archs/arm/arm64/inst/inst_arm64.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/sandhook_inst_arm64_wrap.cpp
             ${SANDHOOK_SRC}/archs/arm/arm64/register/register_arm64.cpp
             ${SANDHOOK_SRC}/archs/arm/arm64/register/register_list_arm64.cpp
             ${SANDHOOK_SRC}/archs/arm/arm64/decoder/decoder_arm64.cpp
@@ -146,7 +143,10 @@ if (NOT ZNN_LEGACY AND NOT ANDROID_ABI STREQUAL "riscv64")
             ${CMAKE_CURRENT_SOURCE_DIR}/shadowhook/src/shadowhook/src/main/cpp/include)
         target_link_libraries(bytehook PRIVATE shadowhook)
     endif ()
-    target_compile_options(bytehook PRIVATE -w)
+    target_compile_options(bytehook PRIVATE
+        -w
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-funwind-tables>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-fasynchronous-unwind-tables>")
 
     add_library(plthook STATIC
         ${CMAKE_CURRENT_SOURCE_DIR}/plthook/plthook_elf.c
@@ -168,11 +168,11 @@ endif ()
 
 if (ANDROID_ABI STREQUAL "arm64-v8a")
     add_library(and64inlinehook STATIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/and64inlinehook/And64InlineHook.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/and64inlinehook_wrap.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/and64inlinehook/And64InlineHook.hpp
     )
-    target_include_directories(and64inlinehook PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/and64inlinehook
+    target_include_directories(and64inlinehook
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/and64inlinehook
     )
     target_compile_options(and64inlinehook PRIVATE -w)
 endif()
@@ -181,19 +181,54 @@ if (NOT ZNN_LEGACY)
     add_subdirectory(plti)
     add_subdirectory(urhook)
 endif ()
-add_subdirectory(frida-gum)
+if (ZNN_ENABLE_FRIDA_GUM)
+    add_subdirectory(frida-gum)
+endif ()
 
-if (ANDROID_ABI STREQUAL "arm64-v8a")
+if (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "armeabi-v7a")
     add_subdirectory(yukizygisk)
 endif ()
 
 if (ANDROID_ABI STREQUAL "riscv64")
-    add_subdirectory(rv64hook)
-        target_compile_options(rv64hook-static PRIVATE -w)
+    enable_language(ASM)
+    set(RV64HOOK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rv64hook)
+    add_library(rv64hook-static STATIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/rv64hook_wrap.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/rv64hook_decode.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/rv64hook_reloc.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/rv64hook_memory.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/rv64hook_handle.cpp
+        ${RV64HOOK_DIR}/src/libc/memcpy_generic.cc
+        ${RV64HOOK_DIR}/src/libc/syscalls.cc
+        ${RV64HOOK_DIR}/src/core/function_record.cc
+        ${RV64HOOK_DIR}/src/core/hook_locker.cc
+        ${RV64HOOK_DIR}/src/core/logger.cc
+        ${RV64HOOK_DIR}/src/core/scoped_rwx_memory.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/rv64hook_trampoline_wrap.S
+        ${RV64HOOK_DIR}/external/berberis/src/base/exec_region.cc
+        ${RV64HOOK_DIR}/external/berberis/src/base/mmap_posix.cc
+        ${RV64HOOK_DIR}/external/berberis/src/assembler/machine_code.cc
+    )
+    set_target_properties(rv64hook-static PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        POSITION_INDEPENDENT_CODE ON
+    )
+    target_include_directories(rv64hook-static
+        PUBLIC ${RV64HOOK_DIR}/include ${RV64HOOK_DIR}/compat
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${RV64HOOK_DIR}/src
+            ${RV64HOOK_DIR}/src/core
+            ${RV64HOOK_DIR}/external/berberis/include
+    )
+    target_compile_definitions(rv64hook-static PRIVATE RV64HOOK_BUILD_TRAMPOLINE USE_VECTOR_EXTENSION=0)
+    target_compile_options(rv64hook-static PRIVATE -w)
 elseif (NOT ZNN_LEGACY)
     option(DOBBY_GENERATE_SHARED "Build Dobby as a shared library" OFF)
     option(BUILD_EXAMPLE "Build Dobby example" OFF)
     option(BUILD_TEST "Build Dobby test" OFF)
+    set(NearBranch OFF CACHE BOOL "Disable near branch trampoline" FORCE)
     add_subdirectory(dobby)
     target_compile_options(dobby PRIVATE -w)
 
@@ -209,7 +244,7 @@ if (NOT ZNN_LEGACY)
     add_subdirectory(yukiplt)
 endif ()
 
-if (NOT ZNN_LEGACY AND (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64"))
+if (ZNN_ENABLE_RUST_BACKENDS AND NOT ZNN_LEGACY AND (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64"))
     add_subdirectory(srx_hook)
     add_subdirectory(srx_inline_hook)
 endif ()
@@ -252,7 +287,7 @@ endif ()
 if (TARGET cxx::cxx)
     if (ANDROID_ABI STREQUAL "riscv64")
         target_link_libraries(rv64hook-static cxx::cxx)
-    else ()
+    elseif (TARGET dobby)
         target_link_libraries(dobby cxx::cxx)
     endif ()
 endif ()

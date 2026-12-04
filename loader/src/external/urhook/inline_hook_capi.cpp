@@ -25,8 +25,18 @@
 #include <memory>
 #include <new>
 
+extern "C" bool znn_urhook_prepare_create(uintptr_t target);
+extern "C" void znn_urhook_clear_disasm_floor();
+extern "C" void znn_urhook_restore_stub_rx(uintptr_t target);
+extern "C" void znn_urhook_abort_unactivated(uintptr_t target);
+extern "C" bool znn_urhook_activate_wx(uintptr_t target, void* callback,
+                                       bool enable_now);
+extern "C" bool znn_urhook_disable_wx(uintptr_t target);
+
 struct ur_inline_hook {
   std::unique_ptr<ur::inline_hook::Hook> hook;
+  uintptr_t target = 0;
+  void* callback = nullptr;
 };
 
 extern "C" {
@@ -39,17 +49,35 @@ ur_status_t ur_inline_hook_create(uintptr_t target, void* callback,
 
   auto* holder = new (std::nothrow) ur_inline_hook;
   if (!holder) return UR_STATUS_ERROR;
+  holder->target = target;
+  holder->callback = callback;
+
+  struct DisasmFloorReset {
+    ~DisasmFloorReset() { znn_urhook_clear_disasm_floor(); }
+  } floor_reset;
+
+  if (!znn_urhook_prepare_create(target)) {
+    delete holder;
+    return UR_STATUS_ERROR;
+  }
 
   try {
     holder->hook = std::make_unique<ur::inline_hook::Hook>(
         target, reinterpret_cast<ur::inline_hook::Hook::Callback>(callback),
-        enable_now != 0);
+        false);
   } catch (...) {
+    znn_urhook_abort_unactivated(target);
     delete holder;
     return UR_STATUS_ERROR;
   }
 
   if (!holder->hook->is_valid() || holder->hook->get_trampoline() == 0) {
+    znn_urhook_abort_unactivated(target);
+    delete holder;
+    return UR_STATUS_ERROR;
+  }
+  if (!znn_urhook_activate_wx(target, callback, enable_now != 0)) {
+    znn_urhook_abort_unactivated(target);
     delete holder;
     return UR_STATUS_ERROR;
   }
@@ -66,12 +94,14 @@ int ur_inline_hook_is_valid(const ur_inline_hook_t* hook) {
 
 ur_status_t ur_inline_hook_enable(ur_inline_hook_t* hook) {
   if (!hook || !hook->hook) return UR_STATUS_INVALID_ARG;
-  return hook->hook->enable() ? UR_STATUS_OK : UR_STATUS_ERROR;
+  return znn_urhook_activate_wx(hook->target, hook->callback, true)
+             ? UR_STATUS_OK
+             : UR_STATUS_ERROR;
 }
 
 ur_status_t ur_inline_hook_disable(ur_inline_hook_t* hook) {
   if (!hook || !hook->hook) return UR_STATUS_INVALID_ARG;
-  return hook->hook->disable() ? UR_STATUS_OK : UR_STATUS_ERROR;
+  return znn_urhook_disable_wx(hook->target) ? UR_STATUS_OK : UR_STATUS_ERROR;
 }
 
 ur_status_t ur_inline_hook_unhook(ur_inline_hook_t* hook) {
@@ -87,8 +117,10 @@ void* ur_inline_hook_get_trampoline(const ur_inline_hook_t* hook) {
 
 ur_status_t ur_inline_hook_set_detour(ur_inline_hook_t* hook, void* callback) {
   if (!hook || !hook->hook || !callback) return UR_STATUS_INVALID_ARG;
-  hook->hook->set_detour(
-      reinterpret_cast<ur::inline_hook::Hook::Callback>(callback));
+  if (!znn_urhook_activate_wx(hook->target, callback, true)) {
+    return UR_STATUS_ERROR;
+  }
+  hook->callback = callback;
   return UR_STATUS_OK;
 }
 

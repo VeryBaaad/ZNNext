@@ -71,8 +71,9 @@ pub fn write_memory(pid: Pid, address: usize, buffer: &[u8]) -> bool {
 }
 
 pub fn read_registers(pid: Pid, arch: Arch) -> io::Result<Regs> {
+    let expected_len = arch.register_size();
     let mut regs = Regs::new(arch);
-    ptrace::get_regset(pid, regs.bytes_mut())?;
+    ptrace::get_regset(pid, regs.raw_buffer_mut(), expected_len)?;
     Ok(regs)
 }
 
@@ -91,20 +92,22 @@ pub fn setup_call(
         Arch::Arm64 | Arch::Riscv64 => {
             for (index, argument) in args.iter().enumerate() {
                 if !regs.set_argument(index, *argument) {
-                    break;
+                    return false;
                 }
             }
             regs.set_link(return_to);
             regs.set_pc(function);
+            regs.clear_btype();
             true
         }
         Arch::Arm32 => {
             for (index, argument) in args.iter().enumerate() {
                 if !regs.set_argument(index, *argument) {
-                    break;
+                    return false;
                 }
             }
             regs.set_link(return_to);
+            regs.clear_it_state();
             regs.set_thumb(function & 1 != 0);
             regs.set_pc(function & !1);
             true
@@ -115,43 +118,50 @@ pub fn setup_call(
                     return false;
                 }
             }
-            let stack = regs.sp().wrapping_sub(WORD);
+            let stack = (regs.sp() & !0xF).wrapping_sub(WORD);
             if !write_memory(pid, stack, &return_to.to_ne_bytes()) {
                 return false;
             }
             regs.set_sp(stack);
             regs.set_pc(function);
+            regs.set_orig_return_value(usize::MAX);
             true
         }
         Arch::Mips | Arch::Mips64 => {
+            for (index, argument) in args.iter().enumerate() {
+                if !regs.set_argument(index, *argument) {
+                    return false;
+                }
+            }
             let stack = regs.sp().wrapping_sub(16) & !0xF;
             if !write_memory(pid, stack, &[0u8; 16]) {
                 return false;
             }
-            for (index, argument) in args.iter().enumerate() {
-                if !regs.set_argument(index, *argument) {
-                    break;
-                }
-            }
             regs.set_sp(stack);
             regs.set_link(return_to);
+            regs.set_pic_function(function);
             regs.set_pc(function);
             true
         }
         Arch::X86 => {
-            let mut stack = regs.sp();
-            for argument in args.iter().rev() {
-                stack = stack.wrapping_sub(4);
-                if !write_memory(pid, stack, &(*argument as u32).to_ne_bytes()) {
+            let args_bytes = args.len() * 4;
+            let args_base = regs.sp().wrapping_sub(args_bytes) & !0xF;
+            for (index, argument) in args.iter().enumerate() {
+                if !write_memory(
+                    pid,
+                    args_base.wrapping_add(index * 4),
+                    &(*argument as u32).to_ne_bytes(),
+                ) {
                     return false;
                 }
             }
-            stack = stack.wrapping_sub(4);
+            let stack = args_base.wrapping_sub(4);
             if !write_memory(pid, stack, &(return_to as u32).to_ne_bytes()) {
                 return false;
             }
             regs.set_sp(stack);
             regs.set_pc(function);
+            regs.set_orig_return_value(usize::MAX);
             true
         }
         Arch::Unknown => false,
@@ -168,4 +178,88 @@ pub fn read_c_string(pid: Pid, address: usize) -> String {
         bytes.push(byte[0]);
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arm32_setup_call_clears_it_bits_and_sets_mode() {
+        let mut regs = Regs::new(Arch::Arm32);
+        let cpsr_offset = 16 * 4;
+        let initial_cpsr: u32 = 0x2000_0010 | 0x0600_fc00;
+        regs.bytes_mut()[cpsr_offset..cpsr_offset + 4].copy_from_slice(&initial_cpsr.to_le_bytes());
+
+        assert!(setup_call(
+            0,
+            &mut regs,
+            0x4000_1001,
+            0x4000_2001,
+            &[1, 2, 3, 4]
+        ));
+
+        let cpsr = u32::from_le_bytes(
+            regs.bytes()[cpsr_offset..cpsr_offset + 4]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(cpsr & 0x0600_fc00, 0);
+        assert!(regs.thumb());
+        assert_eq!(regs.pc(), 0x4000_1000);
+        assert_eq!(regs.link(), Some(0x4000_2001));
+    }
+
+    #[test]
+    fn setup_call_rejects_excess_arguments_on_all_register_arches() {
+        let mut arm64 = Regs::new(Arch::Arm64);
+        assert!(setup_call(
+            0,
+            &mut arm64,
+            0x1000,
+            0x2000,
+            &[1, 2, 3, 4, 5, 6, 7, 8]
+        ));
+        assert!(!setup_call(
+            0,
+            &mut arm64,
+            0x1000,
+            0x2000,
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9]
+        ));
+
+        let mut rv64 = Regs::new(Arch::Riscv64);
+        assert!(setup_call(
+            0,
+            &mut rv64,
+            0x1000,
+            0x2000,
+            &[1, 2, 3, 4, 5, 6, 7, 8]
+        ));
+        assert!(!setup_call(
+            0,
+            &mut rv64,
+            0x1000,
+            0x2000,
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9]
+        ));
+
+        let mut arm32 = Regs::new(Arch::Arm32);
+        assert!(!setup_call(0, &mut arm32, 0x1000, 0x2000, &[1, 2, 3, 4, 5]));
+
+        let mut mips = Regs::new(Arch::Mips);
+        assert!(!setup_call(0, &mut mips, 0x1000, 0x2000, &[1, 2, 3, 4, 5]));
+
+        let mut mips64 = Regs::new(Arch::Mips64);
+        assert!(!setup_call(
+            0,
+            &mut mips64,
+            0x1000,
+            0x2000,
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9]
+        ));
+
+        let mut x64 = Regs::new(Arch::X86_64);
+        assert!(!setup_call(0, &mut x64, 0x1000, 0x2000, &[1, 2, 3, 4, 5]));
+    }
 }

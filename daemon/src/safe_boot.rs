@@ -55,7 +55,7 @@ enum Action<'a> {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\0'])
+    !id.is_empty() && !targets::is_excluded_module_id(id) && !id.contains(['/', '\0'])
 }
 
 fn valid_boot(id: &str) -> bool {

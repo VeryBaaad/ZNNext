@@ -31,6 +31,8 @@
 #include <string>
 #include <vector>
 
+#include "process/self.h"
+
 namespace znn {
 
 struct SymbolInfo {
@@ -59,18 +61,31 @@ class ElfImage {
       const std::function<bool(const char*, uintptr_t, size_t)>& cb) const;
 
  private:
+  bool isBaseStillMapped() const;
   void ensureParsed() const;
   void parseSymbols(const ElfW(Shdr) * str_sh, const char* strtab,
-                    const ElfW(Sym) * symtab, size_t count,
-                    uintptr_t bias) const;
+                    const ElfW(Sym) * symtab, size_t count, uintptr_t bias,
+                    std::vector<SymbolInfo>& out_symbols,
+                    const ElfW(Phdr) * runtime_phdrs = nullptr,
+                    size_t runtime_phnum = 0) const;
+  void parseRuntimeDynSymbols(std::vector<SymbolInfo>& out_symbols) const;
   bool parseGnuDebugData(const uint8_t* data, size_t size) const;
 
   std::string path_;
   uintptr_t base_ = 0;
+  uintptr_t load_bias_ = 0;
+  uint64_t base_file_offset_ = 0;
+  dev_t dev_ = 0;
+  uint64_t inode_ = 0;
+  uintptr_t base_vma_start_ = 0;
+  bool has_base_mapping_ = false;
   bool valid_ = false;
   bool is_dyn_ = false;
+  bool runtime_only_ = false;
 
-  uint8_t* file_ = nullptr;
+  uint8_t* map_ptr_ = nullptr;
+  size_t map_size_ = 0;
+  const uint8_t* file_ = nullptr;
   size_t file_size_ = 0;
   const ElfW(Ehdr) * ehdr_ = nullptr;
   const char* section_names_ = nullptr;
@@ -83,20 +98,15 @@ class ElfImage {
   mutable std::vector<SymbolInfo> symbols_;
 };
 
-struct MapEntry {
-  uintptr_t start = 0;
-  uintptr_t end = 0;
-  uintptr_t offset = 0;
-  dev_t dev = 0;
-  ino_t inode = 0;
-  uint8_t perms = 0;
-  bool is_private = false;
-  std::string path;
-};
+using MapEntry = process::MapEntry;
 
-std::vector<MapEntry> parseMaps(const std::string& pid);
+inline std::vector<MapEntry> parseMaps(const std::string& pid) {
+  return process::parseMaps(pid);
+}
 
-std::vector<MapEntry> parseMapsPath(const std::string& path);
+inline std::vector<MapEntry> parseMapsPath(const std::string& path) {
+  return process::parseMapsPath(path);
+}
 
 uintptr_t findLibraryBaseInMaps(const std::vector<MapEntry>& maps,
                                 const char* name, size_t whole_size = 0);

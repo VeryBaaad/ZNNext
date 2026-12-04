@@ -1,4 +1,53 @@
+# Android 5-14 memfd/tmpfs execution scoped to same-domain tmpfs types;
+# separate rules allow magiskpolicy/ksud to ignore types absent on a device.
 allow domain tmpfs file { getattr map read execute }
-allow domain { zygote_tmpfs system_server_tmpfs artd_tmpfs audioserver_tmpfs } file { getattr map read execute }
-allow domain { cameraserver_tmpfs mediaserver_tmpfs surfaceflinger_tmpfs adbd_tmpfs } file { getattr map read execute }
+allow appdomain appdomain_tmpfs file { getattr map read execute }
+allow zygote zygote_tmpfs file { getattr map read execute }
+allow webview_zygote webview_zygote_tmpfs file { getattr map read execute }
+allow app_zygote app_zygote_tmpfs file { getattr map read execute }
+allow system_server system_server_tmpfs file { getattr map read execute }
+allow artd artd_tmpfs file { getattr map read execute }
+allow audioserver audioserver_tmpfs file { getattr map read execute }
+allow cameraserver cameraserver_tmpfs file { getattr map read execute }
+allow mediaserver mediaserver_tmpfs file { getattr map read execute }
+allow surfaceflinger surfaceflinger_tmpfs file { getattr map read execute }
+allow installd installd_tmpfs file { getattr map read execute }
+allow netd netd_tmpfs file { getattr map read execute }
+allow adbd adbd_tmpfs file { getattr map read execute }
+allow shell shell_tmpfs file { getattr map read execute }
+allow untrusted_app untrusted_app_tmpfs file { getattr map read execute }
+allow priv_app priv_app_tmpfs file { getattr map read execute }
+allow platform_app platform_app_tmpfs file { getattr map read execute }
+allow system_app system_app_tmpfs file { getattr map read execute }
+allow isolated_app isolated_app_tmpfs file { getattr map read execute }
+allow keystore keystore_tmpfs file { getattr map read execute }
+allow credstore credstore_tmpfs file { getattr map read execute }
+allow gatekeeperd gatekeeperd_tmpfs file { getattr map read execute }
+allow drmserver drmserver_tmpfs file { getattr map read execute }
+allow mediadrmserver mediadrmserver_tmpfs file { getattr map read execute }
+allow mediaextractor mediaextractor_tmpfs file { getattr map read execute }
+allow mediametrics mediametrics_tmpfs file { getattr map read execute }
+allow mediaswcodec mediaswcodec_tmpfs file { getattr map read execute }
+allow vold vold_tmpfs file { getattr map read execute }
+allow storaged storaged_tmpfs file { getattr map read execute }
+allow bluetooth bluetooth_tmpfs file { getattr map read execute }
+allow nfc nfc_tmpfs file { getattr map read execute }
+allow radio radio_tmpfs file { getattr map read execute }
+allow gmscore_app gmscore_app_tmpfs file { getattr map read execute }
+allow ephemeral_app ephemeral_app_tmpfs file { getattr map read execute }
+allow untrusted_app_25 untrusted_app_25_tmpfs file { getattr map read execute }
+allow untrusted_app_27 untrusted_app_27_tmpfs file { getattr map read execute }
+allow untrusted_app_29 untrusted_app_29_tmpfs file { getattr map read execute }
+allow untrusted_app_30 untrusted_app_30_tmpfs file { getattr map read execute }
+allow untrusted_app_32 untrusted_app_32_tmpfs file { getattr map read execute }
+allow su su_tmpfs file { getattr map read execute }
+allow ksu ksu_tmpfs file { getattr map read execute }
+allow magisk magisk_tmpfs file { getattr map read execute }
+# Android 15+ memfd_file execution in injected target domains
+# (domain domain is required because magiskpolicy/ksud reject the SELinux self keyword).
 allow domain domain memfd_file { getattr map read execute }
+# Loader/companion IPC back to znnd running in su/ksu/magisk
+# (peer credentials are enforced via SO_PEERCRED in daemon/src/companion.rs).
+allow domain su unix_stream_socket connectto
+allow domain ksu unix_stream_socket connectto
+allow domain magisk unix_stream_socket connectto

@@ -16,18 +16,16 @@ else ()
 endif ()
 
 add_library(profilo STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/profilo_wrap.cpp
     ${PROFILO_DEPS_DIR}/plthooks/hooks.cpp
-    ${PROFILO_DEPS_DIR}/plthooks/plthooks.cpp
     ${PROFILO_DEPS_DIR}/plthooks/trampoline.cpp
     ${PROFILO_TRAMPOLINE}
     ${PROFILO_DEPS_DIR}/linker/elfSharedLibData.cpp
     ${PROFILO_DEPS_DIR}/linker/linker.cpp
-    ${PROFILO_DEPS_DIR}/linker/sharedlibs.cpp
     ${PROFILO_DEPS_DIR}/sig_safe_write/sig_safe_write.c
     ${PROFILO_DEPS_DIR}/sigmux/phaser.c
     ${PROFILO_DEPS_DIR}/sigmux/sigmux.c
     ${PROFILO_DEPS_DIR}/build/build.cpp
-    ${PROFILO_DEPS_DIR}/breakpad/abort_with_reason.c
     ${PROFILO_DEPS_DIR}/fb/log.cpp
 )
 set_target_properties(profilo PROPERTIES
@@ -46,6 +44,7 @@ target_compile_options(profilo PRIVATE
     -fexceptions
     -funwind-tables
     $<$<COMPILE_LANGUAGE:C>:-std=gnu18>)
+set_source_files_properties(${PROFILO_TRAMPOLINE} PROPERTIES COMPILE_OPTIONS "-fno-lto")
 
 if (TARGET cxx::cxx)
     get_target_property(PROFILO_CXX_INCLUDES cxx::cxx INTERFACE_INCLUDE_DIRECTORIES)

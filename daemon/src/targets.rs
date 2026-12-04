@@ -25,7 +25,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::daemon::Daemon;
+use crate::arch::Arch;
+use crate::daemon::{Daemon, MODULE_ID};
+use crate::elf;
 use crate::log::logw;
 use crate::paths;
 use crate::procfs::{self, basename};
@@ -124,7 +126,19 @@ pub fn read_prop(module_dir: &Path, key: &str) -> String {
     String::new()
 }
 
+pub(crate) fn is_excluded_module_id(id: &str) -> bool {
+    id.starts_with('.') || id == MODULE_ID
+}
+
 fn collect(
+    previous: &BTreeMap<String, ModuleInfo>,
+    allowed: Option<&BTreeSet<String>>,
+) -> BTreeMap<String, ModuleInfo> {
+    collect_from_dir(Path::new(paths::MODULES_DIR), previous, allowed)
+}
+
+fn collect_from_dir(
+    modules_dir: &Path,
     previous: &BTreeMap<String, ModuleInfo>,
     allowed: Option<&BTreeSet<String>>,
 ) -> BTreeMap<String, ModuleInfo> {
@@ -133,15 +147,15 @@ fn collect(
         return modules;
     }
     let permits = |id: &str| allowed.is_none_or(|ids| ids.contains(id));
-    let entries = match fs::read_dir(paths::MODULES_DIR) {
+    let entries = match fs::read_dir(modules_dir) {
         Ok(entries) => entries,
         Err(error) => {
             logw!(
                 "cannot list {}: {error}; keeping the previous module table",
-                paths::MODULES_DIR
+                modules_dir.display()
             );
             let mut retained = previous.clone();
-            retained.retain(|id, _| permits(id));
+            retained.retain(|id, _| !is_excluded_module_id(id) && permits(id));
             return retained;
         }
     };
@@ -151,10 +165,10 @@ fn collect(
         let Some(id) = file_name.to_str() else {
             continue;
         };
-        if id.starts_with('.') || !permits(id) {
+        if is_excluded_module_id(id) || !permits(id) {
             continue;
         }
-        let module_dir = PathBuf::from(paths::MODULES_DIR).join(id);
+        let module_dir = modules_dir.join(id);
         if !is_enabled(&module_dir) {
             continue;
         }
@@ -242,7 +256,26 @@ pub fn resolve_library(module_dir: &Path, library: &str) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-pub fn libraries_for(modules: &BTreeMap<String, ModuleInfo>, exe: &str) -> Vec<ModuleLibrary> {
+fn library_matches_arch(path: &str, arch: Arch) -> bool {
+    if arch == Arch::Unknown {
+        return true;
+    }
+    elf::header_of_file(Path::new(path)).is_some_and(|header| elf::arch_of(&header) == arch)
+}
+
+pub fn has_any_resolved_library(modules: &BTreeMap<String, ModuleInfo>, exe: &str) -> bool {
+    !libraries_for(modules, exe, Arch::Unknown).is_empty()
+}
+
+pub fn has_library_for(modules: &BTreeMap<String, ModuleInfo>, exe: &str, arch: Arch) -> bool {
+    !libraries_for(modules, exe, arch).is_empty()
+}
+
+pub fn libraries_for(
+    modules: &BTreeMap<String, ModuleInfo>,
+    exe: &str,
+    arch: Arch,
+) -> Vec<ModuleLibrary> {
     let mut libraries: Vec<ModuleLibrary> = Vec::new();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for module in modules.values() {
@@ -254,6 +287,9 @@ pub fn libraries_for(modules: &BTreeMap<String, ModuleInfo>, exe: &str) -> Vec<M
             let Some(path) = resolve_library(&module_dir, &declaration.library) else {
                 continue;
             };
+            if !library_matches_arch(&path, arch) {
+                continue;
+            }
             if let Some(index) = seen.get(&path).copied() {
                 if declaration.companion {
                     libraries[index].companion = true;
@@ -280,17 +316,35 @@ impl Daemon {
             }
         };
         self.targets = flatten(&self.modules);
+        if let Some(tracker) = self.kernel.as_mut() {
+            tracker.sync_targets(&self.targets);
+        }
     }
 
-    pub fn record_success(&mut self, pid: Pid, exe: &str) {
+    pub fn record_success(&mut self, pid: Pid, exe: &str, arch: Arch) {
         let name = procfs::process_name(pid, exe);
+        let exe_base = basename(exe);
+        let same_base = basename(&name) == exe_base;
         let mut changed = false;
         for module in self.modules.values_mut() {
             if !module_matches(module, exe) {
                 continue;
             }
+            let module_dir = PathBuf::from(paths::MODULES_DIR).join(&module.id);
+            let matched_arch = module.declarations.iter().any(|declaration| {
+                declaration.target.matches(exe)
+                    && resolve_library(&module_dir, &declaration.library)
+                        .is_some_and(|path| library_matches_arch(&path, arch))
+            });
+            if !matched_arch {
+                continue;
+            }
             let failures = module.failed.len();
-            module.failed.retain(|failure| failure.name != name);
+            module.failed.retain(|failure| {
+                failure.name != name
+                    && failure.name != exe
+                    && !(same_base && failure.name == exe_base)
+            });
             if module.failed.len() != failures {
                 changed = true;
             }
@@ -305,7 +359,7 @@ impl Daemon {
         }
     }
 
-    pub fn record_failure(&mut self, pid: Pid, exe: &str, reason: &str) {
+    pub fn record_failure(&mut self, pid: Pid, exe: &str, arch: Arch, reason: &str) {
         let name = procfs::process_name(pid, exe);
         let last_seen_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -315,6 +369,17 @@ impl Daemon {
         for module in self.modules.values_mut() {
             if !module_matches(module, exe) {
                 continue;
+            }
+            if arch != Arch::Unknown {
+                let module_dir = PathBuf::from(paths::MODULES_DIR).join(&module.id);
+                let matched_arch = module.declarations.iter().any(|declaration| {
+                    declaration.target.matches(exe)
+                        && resolve_library(&module_dir, &declaration.library)
+                            .is_some_and(|path| library_matches_arch(&path, arch))
+                });
+                if !matched_arch {
+                    continue;
+                }
             }
             if let Some(failure) = module
                 .failed
@@ -339,5 +404,57 @@ impl Daemon {
         if changed {
             self.state.dirty = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn collect_skips_zygisknextsu_self_module_directory() {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "znn-targets-{}-{}-{}",
+            std::process::id(),
+            procfs::now_ms(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+
+        let self_dir = root.join(MODULE_ID);
+        fs::create_dir_all(&self_dir).unwrap();
+        fs::write(
+            self_dir.join("module.prop"),
+            "id=zygisknextsu\nname=ZNNext\nversion=1.0\n",
+        )
+        .unwrap();
+        fs::write(
+            self_dir.join("zn_modules.txt"),
+            "name=app_process64 lib64/libzn_loader.so\n",
+        )
+        .unwrap();
+
+        let other_dir = root.join("sample_module");
+        fs::create_dir_all(&other_dir).unwrap();
+        fs::write(
+            other_dir.join("module.prop"),
+            "id=sample_module\nname=Sample\nversion=2.0\n",
+        )
+        .unwrap();
+        fs::write(
+            other_dir.join("zn_modules.txt"),
+            "name=app_process64 lib64/libsample.so\n",
+        )
+        .unwrap();
+
+        let collected = collect_from_dir(&root, &BTreeMap::new(), None);
+        assert!(!collected.contains_key(MODULE_ID));
+        assert!(collected.contains_key("sample_module"));
+        assert_eq!(collected["sample_module"].name, "Sample");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -20,11 +20,20 @@
  */
 
 use crate::kernel::{EventKind, KernelEvent};
-use crate::log::logi;
+use crate::log::{logi, logw};
 use crate::sys::Pid;
 use crate::sys::kpm;
 
 const MAX_ROUNDS: usize = 4;
+
+fn is_fatal_kpm_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(
+            libc::ENOSYS | libc::EINVAL | libc::EPERM | libc::EACCES | libc::ENODEV | libc::ENOENT
+        )
+    )
+}
 
 #[derive(Debug)]
 pub struct KpmTracker {
@@ -52,8 +61,13 @@ impl KpmTracker {
 
     pub fn drain(&mut self, events: &mut Vec<KernelEvent>) -> bool {
         for _ in 0..MAX_ROUNDS {
-            let Ok(read) = kpm::read_records(&mut self.buffer, self.since_seq) else {
-                return false;
+            let read = match kpm::read_records(&mut self.buffer, self.since_seq) {
+                Ok(read) => read,
+                Err(error) if is_fatal_kpm_error(&error) => return false,
+                Err(error) => {
+                    logw!("kernel tracking: transient KernelPatch read error: {error}");
+                    return true;
+                }
             };
             if read == 0 {
                 return true;

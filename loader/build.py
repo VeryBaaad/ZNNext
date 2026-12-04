@@ -99,7 +99,10 @@ def write_cxx_config(prefab_root, abi, destination):
         f'        INTERFACE_INCLUDE_DIRECTORIES "{include.as_posix()}")\n'
         "endif()\n"
     )
-    (destination / "cxxConfig.cmake").write_text(content, encoding="utf-8")
+    cfg_path = destination / "cxxConfig.cmake"
+    if cfg_path.is_file() and cfg_path.read_text(encoding="utf-8") == content:
+        return
+    cfg_path.write_text(content, encoding="utf-8")
 
 
 def cmake_version(executable):
@@ -135,11 +138,12 @@ def cmake_executable():
     if configured is not None:
         sdk_roots.append(configured)
 
+    cmake_name = "cmake.exe" if os.name == "nt" else "cmake"
     sdk_candidates = []
     for sdk_root in dict.fromkeys(sdk_roots):
         root = sdk_root / "cmake"
         if root.is_dir():
-            sdk_candidates.extend(root.glob("*/bin/cmake"))
+            sdk_candidates.extend(root.glob(f"*/bin/{cmake_name}"))
 
     scored = []
     for candidate in sdk_candidates:
@@ -189,6 +193,7 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
         linker_flags = znn.variant_linker_flags(variant, legacy)
         if split_symbols:
             linker_flags = linker_flags.removesuffix(" -Wl,--strip-all")
+        eh_frame_hdr_on = True
     else:
         build_type, optimization = znn.optimize.cmake_optimization(
             settings, variant, legacy
@@ -200,6 +205,9 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
             znn.optimize.source_symbol_settings(settings) if split_symbols else settings
         )
         linker_flags = znn.optimize.loader_linker_flags(link_settings, variant, legacy)
+        eh_frame_hdr_on = link_settings.eh_frame_hdr
+    if "-Wl,--no-eh-frame-hdr" in linker_flags:
+        eh_frame_hdr_on = False
     if split_symbols:
         linker_flags += " -Wl,--build-id=sha1"
     base_flags = [
@@ -231,6 +239,7 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
         f"-DANDROID_NDK={build_ndk}",
         f"-DCMAKE_BUILD_TYPE={build_type}",
         f"-DLSPLT_STANDALONE={'OFF' if legacy else 'ON'}",
+        f"-DZNN_EH_FRAME_HDR={'ON' if eh_frame_hdr_on else 'OFF'}",
         f"-DCMAKE_C_FLAGS={' '.join(cflags)}",
         f"-DCMAKE_CXX_FLAGS={' '.join(cxxflags)}",
         f"-DCMAKE_C_FLAGS_{build_type.upper()}={optimization}",
@@ -239,10 +248,17 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
         f"-DCMAKE_EXE_LINKER_FLAGS={linker_flags}",
         f"-DCMAKE_LIBRARY_OUTPUT_DIRECTORY={raw_output}",
         f"-DCMAKE_RUNTIME_OUTPUT_DIRECTORY={raw_output}",
+        f"-DZNN_CARGO_JOBS={jobs}",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
     ]
     if not legacy:
         arguments.append(f"-Dcxx_DIR={cxx_dir}")
+    ninja_name = "ninja.exe" if os.name == "nt" else "ninja"
+    sibling_ninja = Path(cmake).with_name(ninja_name)
+    if sibling_ninja.is_file():
+        arguments.append(f"-DCMAKE_MAKE_PROGRAM={sibling_ninja}")
+    elif shutil.which("ninja"):
+        arguments.append(f"-DCMAKE_MAKE_PROGRAM={shutil.which('ninja')}")
     if cmake_version_value >= (4, 0, 0):
         arguments.append("-DCMAKE_POLICY_VERSION_MINIMUM=3.5")
     if ccache:
@@ -259,7 +275,7 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
             "--build",
             str(build_dir),
             "--target",
-            "zn_loader",
+            "zn_all",
             "--parallel",
             str(jobs),
         ],
@@ -269,6 +285,28 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
     artifact = raw_output / "libzn_loader.so"
     if not artifact.is_file():
         raise znn.BuildError(f"loader produced no library at {artifact}")
+    manifest_file = build_dir / "plugins_manifest.txt"
+    raw_plugins = []
+    if manifest_file.is_file():
+        for line in manifest_file.read_text(encoding="utf-8").splitlines():
+            entry = line.strip()
+            if not entry:
+                continue
+            plugin_path = Path(entry)
+            if not plugin_path.is_file():
+                raise znn.BuildError(f"loader produced no plugin at {plugin_path}")
+            raw_plugins.append(plugin_path)
+    elif abi not in ("mips", "mips64"):
+        raise znn.BuildError(
+            f"loader produced no plugins manifest at {manifest_file}"
+        )
+    if not raw_plugins and abi not in ("mips", "mips64"):
+        raise znn.BuildError(f"loader produced no hook plugins for {abi}")
+    raw_plugins.sort(key=lambda path: path.name)
+
+    plugins_out = output_dir / "plugins"
+    shutil.rmtree(plugins_out, ignore_errors=True)
+    shutil.rmtree(output_dir / "plugins_raw", ignore_errors=True)
     if split_symbols:
         from native_symbols import split_binary
 
@@ -278,11 +316,22 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
             strip_mode = znn.optimize.strip_mode(settings, variant)
         destination = output_dir / artifact.name
         split_binary(artifact, destination, ndk, strip_mode)
+        if raw_plugins:
+            plugins_out.mkdir(parents=True, exist_ok=True)
+            for raw_plugin in raw_plugins:
+                split_binary(
+                    raw_plugin, plugins_out / raw_plugin.name, ndk, strip_mode
+                )
     else:
         destination = artifact
         destination.with_name(f"{destination.name}.dbg").unlink(missing_ok=True)
+        if raw_plugins:
+            plugins_out.mkdir(parents=True, exist_ok=True)
+            for raw_plugin in raw_plugins:
+                shutil.copy2(raw_plugin, plugins_out / raw_plugin.name)
     print(
-        f"loader: built {abi} ({destination.stat().st_size} bytes)",
+        f"loader: built {abi} (core {destination.stat().st_size} bytes, "
+        f"{len(raw_plugins)} plugin(s))",
         flush=True,
     )
 
@@ -304,19 +353,31 @@ def main(argv=None):
     options = parse_arguments(argv)
     jobs = max(1, options.jobs)
     abis = options.abi or list(znn.ANDROID_ABIS)
-    ndk = znn.ndk_dir(options.ndk)
-    legacy_ndk = znn.ndk_dir(options.ndk_legacy, znn.LEGACY_NDK_VERSION)
+    needs_modern = any(abi not in znn.LEGACY_ANDROID_ABIS for abi in abis)
+    needs_legacy = any(abi in znn.LEGACY_ANDROID_ABIS for abi in abis)
+    split_symbols = os.environ.get("ZNN_SPLIT_DEBUG_SYMBOLS") == "1"
+    ndk = znn.ndk_dir(options.ndk) if (needs_modern or split_symbols) else None
+    legacy_ndk = (
+        znn.ndk_dir(options.ndk_legacy, znn.LEGACY_NDK_VERSION)
+        if needs_legacy
+        else None
+    )
     ccache = znn.ccache_path(options.ccache)
     prefab_root = None
-    if any(abi not in znn.LEGACY_ANDROID_ABIS for abi in abis):
+    if needs_modern:
         prefab_root = ensure_libcxx(
             znn.LIBCXX_VERSION, options.libcxx_aar, options.verbose
         )
     per_abi = max(1, jobs // len(abis))
 
+    ndk_parts = []
+    if ndk is not None:
+        ndk_parts.append(f"NDK {ndk.name}")
+    if legacy_ndk is not None:
+        ndk_parts.append(f"legacy {legacy_ndk.name}")
     print(
         f"loader: {options.variant}, {len(abis)} ABI(s), {per_abi} job(s) each, "
-        f"NDK {ndk.name} (legacy {legacy_ndk.name})",
+        f"{', '.join(ndk_parts)}",
         flush=True,
     )
     if ccache:

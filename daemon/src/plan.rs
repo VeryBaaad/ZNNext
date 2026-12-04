@@ -23,11 +23,11 @@ use std::fmt::Write as _;
 use std::io::Read;
 
 pub const PLAN_MAGIC: u32 = 0x5A4E_4E31; //"ZNN1"
-pub const PLAN_VERSION: u32 = 3;
+pub const PLAN_VERSION: u32 = 4;
 pub const MODULE_COMPANION: u32 = 1 << 0;
 pub const MAX_MODULES: usize = 32;
 pub const MAX_BYTES: usize = 32 * 1024;
-pub const HEADER_SIZE: usize = 60;
+pub const HEADER_SIZE: usize = 96;
 pub const MODULE_SIZE: usize = 20;
 
 const CHANNEL_PREFIX: &str = "znn";
@@ -54,8 +54,15 @@ impl PlanModule {
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub modules: Vec<PlanModule>,
+    pub loader_fd: i32,
     pub inline_engine: String,
+    pub inline_fallback_engine: String,
+    pub inline_fd: i32,
+    pub inline_fallback_fd: i32,
     pub plt_engine: String,
+    pub plt_fallback_engine: String,
+    pub plt_fd: i32,
+    pub plt_fallback_fd: i32,
     pub debugdata: String,
     pub nonce: u32,
     pub token: [u8; 16],
@@ -72,9 +79,46 @@ fn push_u32(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_ne_bytes());
 }
 
+fn push_i32(out: &mut Vec<u8>, value: i32) {
+    out.extend_from_slice(&value.to_ne_bytes());
+}
+
 fn push_string_ref(out: &mut Vec<u8>, reference: (u32, u32)) {
     push_u32(out, reference.0);
     push_u32(out, reference.1);
+}
+
+pub fn fits_budget(
+    inline_engine: &str,
+    inline_fallback_engine: &str,
+    plt_engine: &str,
+    plt_fallback_engine: &str,
+    debugdata: &str,
+    modules: &[PlanModule],
+) -> bool {
+    if modules.len() > MAX_MODULES
+        || modules
+            .iter()
+            .any(|module| module.index as usize >= MAX_MODULES)
+    {
+        return false;
+    }
+
+    let str_bytes = |value: &str| value.len().checked_add(1);
+    let mut total = HEADER_SIZE.checked_add(MODULE_SIZE.saturating_mul(modules.len()));
+    for s in [
+        inline_engine,
+        inline_fallback_engine,
+        plt_engine,
+        plt_fallback_engine,
+        debugdata,
+    ] {
+        total = total.and_then(|acc| str_bytes(s).and_then(|n| acc.checked_add(n)));
+    }
+    for module in modules {
+        total = total.and_then(|acc| str_bytes(&module.path).and_then(|n| acc.checked_add(n)));
+    }
+    total.is_some_and(|size| size <= MAX_BYTES)
 }
 
 impl Plan {
@@ -85,14 +129,36 @@ impl Plan {
         if self
             .modules
             .iter()
-            .any(|module| module.index as usize >= MAX_MODULES)
+            .any(|module| module.index as usize >= MAX_MODULES || module.fd < 0)
         {
             return None;
         }
 
+        let mut seen_fds = Vec::with_capacity(5 + self.modules.len());
+        for fd in [
+            self.loader_fd,
+            self.inline_fd,
+            self.inline_fallback_fd,
+            self.plt_fd,
+            self.plt_fallback_fd,
+        ]
+        .into_iter()
+        .chain(self.modules.iter().map(|module| module.fd))
+        {
+            if fd < 0 {
+                continue;
+            }
+            if seen_fds.contains(&fd) {
+                return None;
+            }
+            seen_fds.push(fd);
+        }
+
         let mut blob = Vec::new();
         let inline = push_string(&mut blob, &self.inline_engine);
+        let inline_fallback = push_string(&mut blob, &self.inline_fallback_engine);
         let plt = push_string(&mut blob, &self.plt_engine);
+        let plt_fallback = push_string(&mut blob, &self.plt_fallback_engine);
         let debugdata = push_string(&mut blob, &self.debugdata);
         let paths: Vec<(u32, u32)> = self
             .modules
@@ -112,8 +178,15 @@ impl Plan {
         push_u32(&mut out, self.modules.len() as u32);
         push_u32(&mut out, self.nonce);
         out.extend_from_slice(&self.token);
+        push_i32(&mut out, self.loader_fd);
+        push_i32(&mut out, self.inline_fd);
+        push_i32(&mut out, self.inline_fallback_fd);
+        push_i32(&mut out, self.plt_fd);
+        push_i32(&mut out, self.plt_fallback_fd);
         push_string_ref(&mut out, inline);
+        push_string_ref(&mut out, inline_fallback);
         push_string_ref(&mut out, plt);
+        push_string_ref(&mut out, plt_fallback);
         push_string_ref(&mut out, debugdata);
 
         for (module, path) in self.modules.iter().zip(paths) {
@@ -121,7 +194,7 @@ impl Plan {
             if module.companion {
                 flags |= MODULE_COMPANION;
             }
-            out.extend_from_slice(&module.fd.to_ne_bytes());
+            push_i32(&mut out, module.fd);
             push_u32(&mut out, flags);
             push_u32(&mut out, module.index);
             push_string_ref(&mut out, path);
@@ -204,8 +277,15 @@ mod tests {
                     fd: 13,
                 },
             ],
-            inline_engine: "dobby".to_owned(),
-            plt_engine: "lsplt".to_owned(),
+            loader_fd: 7,
+            inline_engine: "shadowhook".to_owned(),
+            inline_fallback_engine: "dobby".to_owned(),
+            inline_fd: 8,
+            inline_fallback_fd: 9,
+            plt_engine: "yukiplt".to_owned(),
+            plt_fallback_engine: "lsplt".to_owned(),
+            plt_fd: 10,
+            plt_fallback_fd: 11,
             debugdata: "xz".to_owned(),
             nonce: 0x1234_5678,
             token: [0xAB; 16],
@@ -214,6 +294,8 @@ mod tests {
         let bytes = plan.encode().expect("plan must fit");
         let word =
             |offset: usize| u32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        let signed =
+            |offset: usize| i32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap());
         let blob = HEADER_SIZE + 2 * MODULE_SIZE;
 
         assert_eq!(word(0), PLAN_MAGIC);
@@ -223,17 +305,29 @@ mod tests {
         assert_eq!(word(16), 0x1234_5678);
 
         assert_eq!(&bytes[20..36], &[0xAB; 16]);
-        assert_eq!(word(36), 0);
-        assert_eq!(word(40), 5);
-        assert_eq!(&bytes[blob..blob + 5], b"dobby");
-        assert_eq!(word(44), 6);
-        assert_eq!(word(48), 5);
-        assert_eq!(&bytes[blob + 6..blob + 11], b"lsplt");
-        assert_eq!(word(52), 12);
-        assert_eq!(word(56), 2);
-        assert_eq!(&bytes[blob + 12..blob + 14], b"xz");
+        assert_eq!(signed(36), 7);
+        assert_eq!(signed(40), 8);
+        assert_eq!(signed(44), 9);
+        assert_eq!(signed(48), 10);
+        assert_eq!(signed(52), 11);
 
-        assert_eq!(word(HEADER_SIZE), 12);
+        assert_eq!(word(56), 0);
+        assert_eq!(word(60), 10);
+        assert_eq!(&bytes[blob..blob + 10], b"shadowhook");
+        assert_eq!(word(64), 11);
+        assert_eq!(word(68), 5);
+        assert_eq!(&bytes[blob + 11..blob + 16], b"dobby");
+        assert_eq!(word(72), 17);
+        assert_eq!(word(76), 7);
+        assert_eq!(&bytes[blob + 17..blob + 24], b"yukiplt");
+        assert_eq!(word(80), 25);
+        assert_eq!(word(84), 5);
+        assert_eq!(&bytes[blob + 25..blob + 30], b"lsplt");
+        assert_eq!(word(88), 31);
+        assert_eq!(word(92), 2);
+        assert_eq!(&bytes[blob + 31..blob + 33], b"xz");
+
+        assert_eq!(signed(HEADER_SIZE), 12);
         assert_eq!(word(HEADER_SIZE + 4), MODULE_COMPANION);
         assert_eq!(word(HEADER_SIZE + 8), 0);
         let offset = word(HEADER_SIZE + 12) as usize;
@@ -244,24 +338,88 @@ mod tests {
         );
         assert_eq!(bytes[blob + offset + length], 0);
 
-        assert_eq!(word(HEADER_SIZE + MODULE_SIZE), 13);
+        assert_eq!(signed(HEADER_SIZE + MODULE_SIZE), 13);
         assert_eq!(word(HEADER_SIZE + MODULE_SIZE + 4), 0);
         assert_eq!(word(HEADER_SIZE + MODULE_SIZE + 8), 1);
     }
 
     #[test]
-    fn oversized_plans_are_rejected() {
-        let plan = Plan {
+    fn oversized_and_duplicate_fd_plans_are_rejected() {
+        let oversized = Plan {
             modules: (0..MAX_MODULES + 1)
-                .map(|index| PlanModule::new(index as u32, "/x".to_owned(), false))
+                .map(|index| PlanModule {
+                    index: index as u32,
+                    path: "/x".to_owned(),
+                    companion: false,
+                    fd: 100 + index as i32,
+                })
                 .collect(),
+            loader_fd: -1,
             inline_engine: String::new(),
+            inline_fallback_engine: String::new(),
+            inline_fd: -1,
+            inline_fallback_fd: -1,
             plt_engine: String::new(),
+            plt_fallback_engine: String::new(),
+            plt_fd: -1,
+            plt_fallback_fd: -1,
             debugdata: String::new(),
             nonce: 1,
             token: [0; 16],
         };
-        assert!(plan.encode().is_none());
+        assert!(oversized.encode().is_none());
+
+        let duplicate_fd = Plan {
+            modules: vec![PlanModule {
+                index: 0,
+                path: "/data/adb/modules/a/liba.so".to_owned(),
+                companion: false,
+                fd: 7,
+            }],
+            loader_fd: -1,
+            inline_engine: "dobby".to_owned(),
+            inline_fallback_engine: "disable".to_owned(),
+            inline_fd: 7,
+            inline_fallback_fd: -1,
+            plt_engine: "disable".to_owned(),
+            plt_fallback_engine: "disable".to_owned(),
+            plt_fd: -1,
+            plt_fallback_fd: -1,
+            debugdata: "xz".to_owned(),
+            nonce: 1,
+            token: [0; 16],
+        };
+        assert!(duplicate_fd.encode().is_none());
+    }
+
+    #[test]
+    fn fits_budget_rejects_oversized_module_count_and_byte_budget() {
+        let ok_modules = vec![PlanModule::new(
+            0,
+            "/data/adb/modules/a/liba.so".to_owned(),
+            false,
+        )];
+        assert!(fits_budget(
+            "shadowhook",
+            "dobby",
+            "yukiplt",
+            "lsplt",
+            "xz",
+            &ok_modules
+        ));
+
+        let too_many: Vec<PlanModule> = (0..MAX_MODULES + 1)
+            .map(|i| PlanModule::new(i as u32, "/x".to_owned(), false))
+            .collect();
+        assert!(!fits_budget(
+            "dobby", "disable", "lsplt", "disable", "xz", &too_many
+        ));
+
+        let huge_path = "/".repeat(MAX_BYTES);
+        let too_large = vec![PlanModule::new(0, huge_path, false)];
+        assert!(!fits_budget(
+            "dobby", "disable", "lsplt", "disable", "xz", &too_large
+        ));
     }
 
     #[test]

@@ -34,6 +34,8 @@ int32_t srx_hook_ffi_hook(const char* caller_path, const char* symbol,
 
 int32_t srx_hook_ffi_unhook(uint64_t stub);
 
+void srx_hook_ffi_drop_capture(uint64_t stub);
+
 #ifdef __cplusplus
 }
 #endif

@@ -29,7 +29,7 @@ endif ()
 
 if (CMAKE_HOST_WIN32)
     set(FRIDA_GUM_BUILD_OS "windows")
-elseif (APPLE)
+elseif (CMAKE_HOST_APPLE)
     set(FRIDA_GUM_BUILD_OS "macos")
 else ()
     set(FRIDA_GUM_BUILD_OS "linux")
@@ -65,8 +65,16 @@ if (FRIDA_GUM_CFLAGS)
     set(FRIDA_GUM_CFLAGS_ARG "--cflags=${FRIDA_GUM_CFLAGS}")
 endif ()
 
+set(FRIDA_GUM_JOBS_ARG)
+if (ZNN_CARGO_JOBS)
+    set(FRIDA_GUM_JOBS_ARG "--jobs=${ZNN_CARGO_JOBS}")
+endif ()
+
 if (NOT CMAKE_STRIP)
-    find_program(FRIDA_GUM_STRIP NAMES llvm-strip strip REQUIRED)
+    file(GLOB FRIDA_GUM_NDK_LLVM_BINS
+        "${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/*/bin"
+        "${CMAKE_ANDROID_NDK}/toolchains/*/prebuilt/*/bin")
+    find_program(FRIDA_GUM_STRIP NAMES llvm-strip arm-linux-androideabi-strip strip HINTS ${FRIDA_GUM_NDK_LLVM_BINS} NO_DEFAULT_PATH REQUIRED)
 else ()
     set(FRIDA_GUM_STRIP "${CMAKE_STRIP}")
 endif ()
@@ -94,6 +102,7 @@ add_custom_command(
         --build-machine "${FRIDA_GUM_BUILD_MACHINE}"
         --ndk "${CMAKE_ANDROID_NDK}"
         ${FRIDA_GUM_CFLAGS_ARG}
+        ${FRIDA_GUM_JOBS_ARG}
         --ninja "${FRIDA_GUM_NINJA}"
         --strip "${FRIDA_GUM_STRIP}"
     DEPENDS

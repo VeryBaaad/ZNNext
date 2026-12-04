@@ -129,7 +129,7 @@ fn declared_modules() -> Vec<DeclaredModule> {
     };
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().into_owned();
-        if id.starts_with('.') {
+        if targets::is_excluded_module_id(&id) {
             continue;
         }
         let directory = entry.path();

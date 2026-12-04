@@ -19,45 +19,67 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::io;
+use std::os::fd::AsFd;
+use std::path::Path;
+
+use crate::sys::fs as raw_fs;
 
 pub fn replace_file(target: &Path, contents: &[u8]) -> io::Result<()> {
-    let temporary = temporary_path(target);
-    match fs::remove_file(&temporary) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    match write_new(&temporary, contents) {
-        Ok(()) => {}
-        Err(error) => {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-    }
-    if let Err(error) = fs::rename(&temporary, target) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
-    Ok(())
+    let parent = target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = target.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "target path has no file name")
+    })?;
+    let dir_fd = raw_fs::open_dir_nofollow(parent)?;
+    let mut temp_name = OsStr::new(".").to_os_string();
+    temp_name.push(file_name);
+    temp_name.push(format!(".tmp.{}", std::process::id()));
+    raw_fs::write_file_atomic_in_dir(dir_fd.as_fd(), file_name, &temp_name, contents)
 }
 
-pub fn temporary_path(target: &Path) -> PathBuf {
-    let mut name = target.as_os_str().to_owned();
-    name.push(".tmp");
-    PathBuf::from(name)
-}
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn write_new(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    file.write_all(contents)?;
-    file.sync_all()
+    use super::*;
+
+    #[test]
+    fn replace_file_replaces_symlink_without_writing_target() {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "znn-fileio-{}-{}-{}",
+            std::process::id(),
+            crate::procfs::now_ms(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join("dir");
+        let outside = base.join("outside.txt");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&outside, b"untouched").unwrap();
+        symlink(&outside, dir.join("config.txt")).unwrap();
+
+        replace_file(&dir.join("config.txt"), b"updated").unwrap();
+        assert_eq!(fs::read(&outside).unwrap(), b"untouched");
+        assert!(
+            fs::symlink_metadata(dir.join("config.txt"))
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        assert_eq!(fs::read(dir.join("config.txt")).unwrap(), b"updated");
+
+        let sym_dir = base.join("sym_dir");
+        symlink(&dir, &sym_dir).unwrap();
+        assert!(replace_file(&sym_dir.join("config.txt"), b"blocked").is_err());
+        assert_eq!(fs::read(dir.join("config.txt")).unwrap(), b"updated");
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

@@ -115,7 +115,7 @@ export const ru: Dictionary = {
   "config.disable": "Отключить",
 
   "color.title": "Инструмент Monet",
-  "color.seed": "Цвет семени",
+  "color.seed": "Базовый цвет",
   "color.spec": "Цветовая схема",
   "color.hue": "Оттенок",
   "color.tone": "Насыщенность и яркость",

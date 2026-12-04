@@ -34,6 +34,8 @@ int32_t srx_inline_hook_ffi_hook(void* target, void* replacement,
 
 int32_t srx_inline_hook_ffi_unhook(void* stub);
 
+void srx_inline_hook_ffi_retire_unloaded(void* stub);
+
 #ifdef __cplusplus
 }
 #endif

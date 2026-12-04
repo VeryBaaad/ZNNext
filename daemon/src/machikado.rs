@@ -19,76 +19,254 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
-use std::fs;
+use std::ffi::OsStr;
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use machikado_rs::{FileEntry, verify};
 
 use crate::daemon::MODULE_ID;
 use crate::mazoku::ORG_PUBLIC_KEY;
+use crate::sys::fs as raw_fs;
+use crate::sys::fs::EntryKind;
 
-const SIGNED_FILES: [&str; 10] = [
+const REQUIRED_SIGNED_FILES: [&str; 10] = [
     "bin/znnd",
+    "bugreport.sh",
     "emulated-soft-reboot.sh",
-    "lib/libzn_loader.so",
+    "late-load.sh",
     "lib64/libzn_loader.so",
     "mazoku",
     "module.prop.orig",
     "post-fs-data.sh",
-    "late-load.sh",
     "sepolicy.rule",
     "uninstall.sh",
 ];
+
+const OPTIONAL_SIGNED_FILES: [&str; 3] = ["bin/znnd32", "lib/libzn_loader.so", "znn.kpm"];
+
+const UNSIGNED_ROOT_ALLOWLIST: [&str; 6] = [
+    "machikado",
+    "module.prop",
+    "skip_mount",
+    "disable",
+    "remove",
+    "update",
+];
+
+const ALLOWED_DIRECTORIES: [&str; 7] = [
+    "bin",
+    "lib",
+    "lib/plugins",
+    "lib64",
+    "lib64/plugins",
+    "webroot",
+    "licenses",
+];
+
+#[derive(Debug)]
+pub(crate) struct VerifiedModule {
+    pub root_fd: OwnedFd,
+    pub version: Option<String>,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl VerifiedModule {
+    pub(crate) fn loader_content(&self, is_64: bool) -> Option<&[u8]> {
+        let key = if is_64 {
+            "lib64/libzn_loader.so"
+        } else {
+            "lib/libzn_loader.so"
+        };
+        self.files
+            .iter()
+            .find(|(path, _)| path == key)
+            .map(|(_, content)| content.as_slice())
+    }
+
+    pub(crate) fn plugin_content(&self, is_64: bool, soname: &str) -> Option<&[u8]> {
+        let key = format!("{}/plugins/{soname}", if is_64 { "lib64" } else { "lib" });
+        self.files
+            .iter()
+            .find(|(path, _)| path == &key)
+            .map(|(_, content)| content.as_slice())
+    }
+}
+
+struct TreeScan {
+    machikado: Option<Vec<u8>>,
+    entries: Vec<FileEntry>,
+    has_lib64_plugins_dir: bool,
+}
 
 fn with_path(path: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{path}: {error}"))
 }
 
-fn read_file(path: &Path, relative_path: &str) -> io::Result<Vec<u8>> {
+fn read_file_from_root(root_fd: BorrowedFd<'_>, relative_path: &str) -> io::Result<Vec<u8>> {
     let context = |error| with_path(relative_path, error);
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(context)?;
-    if !file.metadata().map_err(context)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{relative_path}: expected a regular file"),
-        ));
-    }
+    let mut file =
+        raw_fs::open_path_nofollow_components(root_fd, relative_path).map_err(context)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(context)?;
     Ok(bytes)
 }
 
-fn load_entry(path: &Path, relative_path: &str) -> io::Result<FileEntry> {
-    Ok(FileEntry {
-        relative_path: relative_path.to_owned(),
-        content: read_file(path, relative_path)?,
-    })
+fn read_file_in_dir(
+    dir_fd: BorrowedFd<'_>,
+    name: &OsStr,
+    relative_path: &str,
+) -> io::Result<Vec<u8>> {
+    let context = |error| with_path(relative_path, error);
+    let mut file = raw_fs::open_file_nofollow_nonblock(dir_fd, name).map_err(context)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(context)?;
+    Ok(bytes)
 }
 
-fn load_webroot(dir: &Path, prefix: &str, entries: &mut Vec<FileEntry>) -> io::Result<()> {
-    let mut children = fs::read_dir(dir)
-        .and_then(|directory| directory.collect::<io::Result<Vec<_>>>())
-        .map_err(|error| with_path(prefix, error))?;
-    children.sort_by_key(|child| child.file_name());
+fn is_allowed_directory(relative_path: &str) -> bool {
+    ALLOWED_DIRECTORIES.contains(&relative_path) || relative_path.starts_with("webroot/")
+}
 
-    for child in children {
-        let relative_path = format!("{prefix}/{}", child.file_name().to_string_lossy());
-        let file_type = child
-            .file_type()
-            .map_err(|error| with_path(&relative_path, error))?;
-        if file_type.is_dir() {
-            load_webroot(&child.path(), &relative_path, entries)?;
-        } else if file_type.is_file() {
-            entries.push(load_entry(&child.path(), &relative_path)?);
+fn is_unsigned_allowed_file(relative_path: &str) -> bool {
+    UNSIGNED_ROOT_ALLOWLIST.contains(&relative_path)
+        || relative_path
+            .strip_prefix("licenses/")
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
+fn is_orphan_prop_temp(relative_path: &str) -> bool {
+    relative_path
+        .strip_prefix(".module.prop.tmp.")
+        .is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn is_signed_candidate_file(relative_path: &str) -> bool {
+    REQUIRED_SIGNED_FILES.contains(&relative_path)
+        || OPTIONAL_SIGNED_FILES.contains(&relative_path)
+        || relative_path.starts_with("lib/plugins/")
+        || relative_path.starts_with("lib64/plugins/")
+        || relative_path.starts_with("webroot/")
+}
+
+fn walk_dir(dir_fd: BorrowedFd<'_>, prefix: &str, scan: &mut TreeScan) -> io::Result<()> {
+    let mut names = raw_fs::read_dir_names(dir_fd).map_err(|error| {
+        if prefix.is_empty() {
+            error
+        } else {
+            with_path(prefix, error)
+        }
+    })?;
+    names.sort();
+
+    for name in names {
+        let Some(name_str) = name.to_str() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "non-UTF-8 entry in module directory",
+            ));
+        };
+        let relative_path = if prefix.is_empty() {
+            name_str.to_owned()
+        } else {
+            format!("{prefix}/{name_str}")
+        };
+        match raw_fs::stat_at_nofollow(dir_fd, &name)
+            .map_err(|error| with_path(&relative_path, error))?
+        {
+            EntryKind::Dir => {
+                if !is_allowed_directory(&relative_path) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{relative_path}: unexpected directory in module tree"),
+                    ));
+                }
+                if relative_path == "lib64/plugins" {
+                    scan.has_lib64_plugins_dir = true;
+                }
+                let child_fd = raw_fs::openat_dir_nofollow(dir_fd, &name)
+                    .map_err(|error| with_path(&relative_path, error))?;
+                walk_dir(child_fd.as_fd(), &relative_path, scan)?;
+            }
+            EntryKind::File => {
+                if relative_path == "machikado" {
+                    scan.machikado = Some(read_file_in_dir(dir_fd, &name, &relative_path)?);
+                } else if is_unsigned_allowed_file(&relative_path) {
+                    let _ = raw_fs::open_file_nofollow_nonblock(dir_fd, &name)
+                        .map_err(|error| with_path(&relative_path, error))?;
+                } else if prefix.is_empty() && is_orphan_prop_temp(&relative_path) {
+                    let _ = raw_fs::open_file_nofollow_nonblock(dir_fd, &name)
+                        .map_err(|error| with_path(&relative_path, error))?;
+                    match raw_fs::unlink_at(dir_fd, &name) {
+                        Ok(()) => {
+                            crate::log::logw!(
+                                "machikado: cleaned up orphaned temporary file {relative_path}"
+                            );
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(with_path(&relative_path, error)),
+                    }
+                } else if is_signed_candidate_file(&relative_path) {
+                    scan.entries.push(FileEntry {
+                        content: read_file_in_dir(dir_fd, &name, &relative_path)?,
+                        relative_path,
+                    });
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{relative_path}: unexpected file in module directory"),
+                    ));
+                }
+            }
+            EntryKind::Other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{relative_path}: expected a regular file or directory"),
+                ));
+            }
         }
     }
     Ok(())
+}
+
+fn collect_verified_tree(root_fd: BorrowedFd<'_>) -> io::Result<(Vec<u8>, Vec<FileEntry>)> {
+    let mut scan = TreeScan {
+        machikado: None,
+        entries: Vec::new(),
+        has_lib64_plugins_dir: false,
+    };
+    walk_dir(root_fd, "", &mut scan)?;
+    scan.entries
+        .sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+
+    for required in REQUIRED_SIGNED_FILES {
+        if scan
+            .entries
+            .binary_search_by(|entry| entry.relative_path.as_str().cmp(required))
+            .is_err()
+        {
+            return Err(with_path(
+                required,
+                io::Error::from_raw_os_error(libc::ENOENT),
+            ));
+        }
+    }
+    if !scan.has_lib64_plugins_dir {
+        return Err(with_path(
+            "lib64/plugins",
+            io::Error::from_raw_os_error(libc::ENOENT),
+        ));
+    }
+    let Some(machikado) = scan.machikado else {
+        return Err(with_path(
+            "machikado",
+            io::Error::from_raw_os_error(libc::ENOENT),
+        ));
+    };
+    Ok((machikado, scan.entries))
 }
 
 fn version(contents: &[u8]) -> Option<String> {
@@ -101,30 +279,25 @@ fn version(contents: &[u8]) -> Option<String> {
 }
 
 pub(crate) fn installed_version(module_dir: &Path) -> Option<String> {
-    let contents = match read_file(&module_dir.join("module.prop.orig"), "module.prop.orig") {
+    let root_fd = raw_fs::open_dir_nofollow(module_dir).ok()?;
+    let contents = match read_file_from_root(root_fd.as_fd(), "module.prop.orig") {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            read_file(&module_dir.join("module.prop"), "module.prop").ok()?
+            read_file_from_root(root_fd.as_fd(), "module.prop").ok()?
         }
         result => result.ok()?,
     };
     version(&contents)
 }
 
-pub(crate) fn verify_module(module_dir: &Path) -> io::Result<Option<String>> {
-    let mut entries = Vec::new();
-    for relative_path in SIGNED_FILES {
-        entries.push(load_entry(&module_dir.join(relative_path), relative_path)?);
-    }
-    load_webroot(&module_dir.join("webroot"), "webroot", &mut entries)?;
-    entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-
+pub(crate) fn verify_module_open(module_dir: &Path) -> io::Result<VerifiedModule> {
+    let root_fd = raw_fs::open_dir_nofollow(module_dir)?;
+    let (machikado, entries) = collect_verified_tree(root_fd.as_fd())?;
     let contents = |path: &str| {
         entries
-            .iter()
-            .find(|entry| entry.relative_path == path)
-            .map(|entry| entry.content.as_slice())
+            .binary_search_by(|entry| entry.relative_path.as_str().cmp(path))
+            .ok()
+            .map(|index| entries[index].content.as_slice())
     };
-    let machikado = read_file(&module_dir.join("machikado"), "machikado")?;
     let mazoku =
         contents("mazoku").ok_or_else(|| io::Error::other("missing signed mazoku entry"))?;
     let (ok, error) = verify(&machikado, mazoku, &entries, MODULE_ID, &ORG_PUBLIC_KEY);
@@ -137,12 +310,240 @@ pub(crate) fn verify_module(module_dir: &Path) -> io::Result<Option<String>> {
             ),
         ));
     }
-    Ok(contents("module.prop.orig").and_then(version))
+    let version = contents("module.prop.orig").and_then(version);
+    let files = entries
+        .into_iter()
+        .filter(|entry| {
+            entry.relative_path == "lib64/libzn_loader.so"
+                || entry.relative_path == "lib/libzn_loader.so"
+                || entry.relative_path.starts_with("lib/plugins/")
+                || entry.relative_path.starts_with("lib64/plugins/")
+        })
+        .map(|entry| (entry.relative_path, entry.content))
+        .collect();
+    Ok(VerifiedModule {
+        root_fd,
+        version,
+        files,
+    })
+}
+
+pub(crate) fn verify_module(module_dir: &Path) -> io::Result<Option<String>> {
+    verify_module_open(module_dir).map(|verified| verified.version)
 }
 
 pub(crate) fn restore_prop(module_dir: &Path) {
-    let original = module_dir.join("module.prop.orig");
-    if original.is_file() {
-        let _ = fs::copy(&original, module_dir.join("module.prop"));
+    let Ok(root_fd) = raw_fs::open_dir_nofollow(module_dir) else {
+        return;
+    };
+    let Ok(bytes) = read_file_from_root(root_fd.as_fd(), "module.prop.orig") else {
+        return;
+    };
+    let temp_name = format!(".module.prop.tmp.{}", std::process::id());
+    let _ = raw_fs::write_file_atomic_in_dir(
+        root_fd.as_fd(),
+        OsStr::new("module.prop"),
+        OsStr::new(&temp_name),
+        &bytes,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "znn-machikado-{label}-{}-{}-{}",
+            std::process::id(),
+            crate::procfs::now_ms(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn populate_valid_tree(module: &Path) {
+        fs::create_dir_all(module.join("bin")).unwrap();
+        fs::create_dir_all(module.join("lib/plugins")).unwrap();
+        fs::create_dir_all(module.join("lib64/plugins")).unwrap();
+        fs::create_dir_all(module.join("webroot/assets")).unwrap();
+        fs::create_dir_all(module.join("licenses")).unwrap();
+
+        for path in REQUIRED_SIGNED_FILES {
+            fs::write(module.join(path), b"signed-placeholder").unwrap();
+        }
+        fs::write(module.join("module.prop.orig"), b"version=2.0.0\n").unwrap();
+        fs::write(module.join("bin/znnd32"), b"znnd32").unwrap();
+        fs::write(module.join("lib/libzn_loader.so"), b"loader32").unwrap();
+        fs::write(module.join("znn.kpm"), b"kpm").unwrap();
+        fs::write(module.join("lib64/plugins/libzn_inline_dobby.so"), b"p64").unwrap();
+        fs::write(module.join("lib/plugins/libzn_inline_dobby.so"), b"p32").unwrap();
+        fs::write(module.join("webroot/index.html"), b"<html/>").unwrap();
+        fs::write(module.join("webroot/assets/app.js"), b"js").unwrap();
+
+        fs::write(module.join("machikado"), b"sig").unwrap();
+        fs::write(module.join("module.prop"), b"version=2.0.0\n").unwrap();
+        fs::write(module.join("skip_mount"), b"").unwrap();
+        fs::write(module.join("update"), b"").unwrap();
+        fs::write(module.join("licenses/LICENSE-GPL-3.0"), b"GPL").unwrap();
+    }
+
+    #[test]
+    fn accepts_clean_tree_and_rejects_unexpected_files_and_dirs() {
+        let base = temp_dir("full-tree");
+        let clean = base.join("clean");
+        populate_valid_tree(&clean);
+        let clean_fd = raw_fs::open_dir_nofollow(&clean).unwrap();
+        let (machikado, entries) = collect_verified_tree(clean_fd.as_fd()).unwrap();
+        assert_eq!(machikado, b"sig");
+        assert!(entries.iter().any(|e| e.relative_path == "bin/znnd"));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.relative_path == "webroot/assets/app.js")
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.relative_path.starts_with("licenses/"))
+        );
+
+        for unexpected_file in [
+            "service.sh",
+            "system.prop",
+            "zn_modules.txt",
+            "bin/extra",
+            "lib64/extra.so",
+            "lib/extra.so",
+        ] {
+            let dir = base.join(unexpected_file.replace('/', "_"));
+            populate_valid_tree(&dir);
+            fs::write(dir.join(unexpected_file), b"evil").unwrap();
+            let fd = raw_fs::open_dir_nofollow(&dir).unwrap();
+            let err = collect_verified_tree(fd.as_fd()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains(unexpected_file));
+            assert!(verify_module(&dir).is_err());
+        }
+
+        for unexpected_dir in ["system", "system/bin", "vendor", "licenses/nested"] {
+            let dir = base.join(format!("dir_{}", unexpected_dir.replace('/', "_")));
+            populate_valid_tree(&dir);
+            fs::create_dir_all(dir.join(unexpected_dir)).unwrap();
+            let fd = raw_fs::open_dir_nofollow(&dir).unwrap();
+            let err = collect_verified_tree(fd.as_fd()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(verify_module(&dir).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_symlinks_anywhere_in_module_tree() {
+        let base = temp_dir("symlinks");
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("payload"), b"fake").unwrap();
+
+        for symlink_rel in [
+            "service.sh",
+            "module.prop",
+            "bin/extra_link",
+            "lib64/extra_link.so",
+            "webroot/index_link.html",
+            "licenses/LICENSE-LINK",
+        ] {
+            let dir = base.join(format!("sym_{}", symlink_rel.replace('/', "_")));
+            populate_valid_tree(&dir);
+            let target_path = dir.join(symlink_rel);
+            let _ = fs::remove_file(&target_path);
+            symlink(outside.join("payload"), &target_path).unwrap();
+            let fd = raw_fs::open_dir_nofollow(&dir).unwrap();
+            let err = collect_verified_tree(fd.as_fd()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains(symlink_rel));
+            assert!(verify_module(&dir).is_err());
+        }
+
+        let dir_sym = base.join("sym_bin_dir");
+        populate_valid_tree(&dir_sym);
+        fs::remove_dir_all(dir_sym.join("bin")).unwrap();
+        symlink(&outside, dir_sym.join("bin")).unwrap();
+        let fd = raw_fs::open_dir_nofollow(&dir_sym).unwrap();
+        assert!(read_file_from_root(fd.as_fd(), "bin/znnd").is_err());
+        assert!(collect_verified_tree(fd.as_fd()).is_err());
+        assert!(verify_module(&dir_sym).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restore_prop_replaces_symlink_without_writing_target() {
+        let base = temp_dir("restore");
+        let outside = base.join("outside.prop");
+        let module = base.join("module");
+        fs::create_dir_all(&module).unwrap();
+        fs::write(&outside, b"sentinel").unwrap();
+        fs::write(module.join("module.prop.orig"), b"version=1.0\n").unwrap();
+        symlink(&outside, module.join("module.prop")).unwrap();
+
+        restore_prop(&module);
+
+        assert_eq!(fs::read(&outside).unwrap(), b"sentinel");
+        let meta = fs::symlink_metadata(module.join("module.prop")).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(
+            fs::read(module.join("module.prop")).unwrap(),
+            b"version=1.0\n"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cleans_orphan_prop_temp_regular_file_and_rejects_symlinks_or_bad_names() {
+        let base = temp_dir("orphan-prop-tmp");
+        let clean = base.join("clean");
+        populate_valid_tree(&clean);
+        let orphan = clean.join(".module.prop.tmp.4242");
+        fs::write(&orphan, b"partial write").unwrap();
+
+        let fd = raw_fs::open_dir_nofollow(&clean).unwrap();
+        let (machikado, _) = collect_verified_tree(fd.as_fd()).unwrap();
+        assert_eq!(machikado, b"sig");
+        assert!(!orphan.exists());
+
+        let sym_dir = base.join("sym_orphan");
+        populate_valid_tree(&sym_dir);
+        let outside = base.join("outside.txt");
+        fs::write(&outside, b"keep").unwrap();
+        symlink(&outside, sym_dir.join(".module.prop.tmp.999")).unwrap();
+        let sym_fd = raw_fs::open_dir_nofollow(&sym_dir).unwrap();
+        let err = collect_verified_tree(sym_fd.as_fd()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(outside.is_file());
+
+        for bad_rel in [
+            ".module.prop.tmp.",
+            ".module.prop.tmp.abc",
+            "bin/.module.prop.tmp.123",
+        ] {
+            let dir = base.join(bad_rel.replace(['/', '.'], "_"));
+            populate_valid_tree(&dir);
+            fs::write(dir.join(bad_rel), b"bad").unwrap();
+            let bad_fd = raw_fs::open_dir_nofollow(&dir).unwrap();
+            let err = collect_verified_tree(bad_fd.as_fd()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

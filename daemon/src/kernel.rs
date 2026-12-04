@@ -21,7 +21,7 @@
 
 use std::fmt;
 
-use crate::daemon::Daemon;
+use crate::daemon::{Daemon, DoneExec};
 use crate::kernel_bpf::BpfTracker;
 use crate::kernel_connector::ConnectorTracker;
 use crate::kernel_fanotify::FanotifyTracker;
@@ -35,6 +35,7 @@ use crate::targets::Target;
 
 pub const POLL_TIMEOUT_MS: i32 = 20;
 const RECHECK_TIMEOUT_MS: u64 = 150;
+const EXEC_DEDUP_WINDOW_MS: u64 = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
@@ -82,6 +83,7 @@ pub struct KernelTracker {
     fanotify: Option<FanotifyTracker>,
     kpm: Option<KpmTracker>,
     bpf_pending: bool,
+    fanotify_unavailable: bool,
 }
 
 impl KernelTracker {
@@ -117,12 +119,17 @@ impl KernelTracker {
             logi!("kernel tracking: eBPF source held back until boot completes");
             (None, true)
         };
-        let fanotify = match FanotifyTracker::start(targets) {
-            Ok(tracker) => Some(tracker),
-            Err(error) => {
-                logw!("kernel tracking: fanotify source unavailable: {error}");
-                None
+        let has_path_targets = targets.iter().any(|target| !target.by_name);
+        let (fanotify, fanotify_unavailable) = if has_path_targets {
+            match FanotifyTracker::start(targets) {
+                Ok(tracker) => (Some(tracker), false),
+                Err(error) => {
+                    logw!("kernel tracking: fanotify source unavailable: {error}");
+                    (None, error.starts_with("fanotify_init failed"))
+                }
             }
+        } else {
+            (None, false)
         };
         let kpm = match KpmTracker::start() {
             Ok(tracker) => Some(tracker),
@@ -147,7 +154,24 @@ impl KernelTracker {
             fanotify,
             kpm,
             bpf_pending,
+            fanotify_unavailable,
         })
+    }
+
+    pub fn sync_targets(&mut self, targets: &[Target]) {
+        if let Some(fanotify) = &mut self.fanotify {
+            fanotify.sync_targets(targets);
+            return;
+        }
+        if !self.fanotify_unavailable && targets.iter().any(|target| !target.by_name) {
+            match FanotifyTracker::start(targets) {
+                Ok(tracker) => self.fanotify = Some(tracker),
+                Err(error) => {
+                    logw!("kernel tracking: fanotify source unavailable: {error}");
+                    self.fanotify_unavailable = error.starts_with("fanotify_init failed");
+                }
+            }
+        }
     }
 
     pub fn upgrade(&mut self) {
@@ -188,7 +212,15 @@ impl KernelTracker {
         sources.join(" and ")
     }
 
-    pub fn poll(&mut self, events: &mut Vec<KernelEvent>) {
+    pub fn has_active_source(&self) -> bool {
+        self.tracefs.is_some()
+            || self.connector.is_some()
+            || self.bpf.is_some()
+            || self.fanotify.is_some()
+            || self.kpm.is_some()
+    }
+
+    pub fn poll(&mut self, events: &mut Vec<KernelEvent>) -> bool {
         let mut descriptors = Vec::new();
         if let Some(tracefs) = &self.tracefs {
             descriptors.push(tracefs.descriptor());
@@ -204,15 +236,6 @@ impl KernelTracker {
         }
         let _ = poll::poll_readable(&descriptors, POLL_TIMEOUT_MS);
 
-        if let Some(tracefs) = &mut self.tracefs {
-            tracefs.drain(events);
-        }
-        if let Some(bpf) = &mut self.bpf {
-            bpf.drain(events);
-        }
-        if let Some(connector) = &mut self.connector {
-            connector.drain(events);
-        }
         if let Some(fanotify) = &mut self.fanotify {
             fanotify.drain(events);
         }
@@ -224,6 +247,32 @@ impl KernelTracker {
             logw!("kernel tracking: KernelPatch znn source failed; dropping it");
             self.kpm = None;
         }
+        if let Some(bpf) = &mut self.bpf {
+            bpf.drain(events);
+        }
+        if let Some(connector) = &mut self.connector {
+            connector.drain(events);
+        }
+        if let Some(tracefs) = &mut self.tracefs {
+            tracefs.drain(events);
+        }
+        self.has_active_source() || self.bpf_pending
+    }
+
+    pub fn close_fds_in_child(&mut self) {
+        if let Some(tracefs) = self.tracefs.take() {
+            let fd = tracefs.descriptor();
+            std::mem::forget(tracefs);
+            if fd >= 0 {
+                crate::sys::fs::close(fd);
+            }
+        }
+        // Drop remaining trackers normally so BPF program/link FDs and RingBuf
+        // mmaps are released in the child without affecting the parent.
+        self.connector = None;
+        self.bpf = None;
+        self.fanotify = None;
+        self.kpm = None;
     }
 }
 
@@ -261,8 +310,18 @@ impl Daemon {
 
     pub fn poll_kernel(&mut self) {
         let mut events = Vec::new();
-        if let Some(tracker) = self.kernel.as_mut() {
-            tracker.poll(&mut events);
+        let still_viable = self
+            .kernel
+            .as_mut()
+            .is_some_and(|tracker| tracker.poll(&mut events));
+        if self.kernel.is_some() && !still_viable {
+            logw!("kernel tracking: no active kernel event sources remain; falling back");
+            self.kernel = None;
+            if self.mode == crate::daemon::Tracking::Kernel {
+                self.mode = crate::daemon::Tracking::Proc;
+                self.mode_reason = Some(crate::daemon::ModeReason::KernelUnavailable);
+                self.state.dirty = true;
+            }
         }
         for event in events {
             self.consider_kernel_event(event);
@@ -275,16 +334,11 @@ impl Daemon {
             return;
         }
 
-        if event.kind == EventKind::Exec {
-            self.ignored.remove(&pid);
-            self.done.remove(&pid);
-        }
-
         match event.kind {
             EventKind::Fork => return,
             EventKind::Exit => {
                 self.candidates.remove(&pid);
-                self.done.remove(&pid);
+                self.clear_done(pid);
                 self.ignored.remove(&pid);
                 self.deferred.remove(&pid);
                 self.recheck.remove(&pid);
@@ -293,10 +347,29 @@ impl Daemon {
             EventKind::Exec => {}
         }
 
-        if self.tracees.contains_key(&pid)
-            || self.done.contains(&pid)
-            || self.ignored.contains(&pid)
-        {
+        if self.tracees.contains_key(&pid) {
+            return;
+        }
+
+        self.ignored.remove(&pid);
+        if self.done.contains(&pid) {
+            let current_exe = procfs::read_exe_path(pid);
+            let loader_mapped = procfs::has_loader_mapped(pid);
+            let clear = should_clear_done_on_exec(
+                self.done_exec.get(&pid),
+                event.pre_exec,
+                event.filename.as_deref(),
+                &current_exe,
+                loader_mapped,
+                procfs::now_ms(),
+            );
+            if !clear {
+                return;
+            }
+            self.clear_done(pid);
+        }
+
+        if self.ignored.contains(&pid) {
             return;
         }
 
@@ -363,13 +436,129 @@ impl Daemon {
 
     pub fn prune_kernel_bookkeeping(&mut self) {
         self.done.retain(|pid| procfs::is_alive(*pid));
+        self.done_exec.retain(|pid, _| self.done.contains(pid));
         self.ignored.retain(|pid| procfs::is_alive(*pid));
         self.candidates.retain(|pid, _| procfs::is_alive(*pid));
     }
 }
 
+fn should_clear_done_on_exec(
+    done_exec: Option<&DoneExec>,
+    pre_exec: bool,
+    event_filename: Option<&str>,
+    current_exe: &str,
+    loader_mapped: bool,
+    now_ms: u64,
+) -> bool {
+    let Some(recorded) = done_exec else {
+        return !loader_mapped;
+    };
+    let within_dedup = now_ms.saturating_sub(recorded.recorded_ms) < EXEC_DEDUP_WINDOW_MS;
+    if pre_exec {
+        let same_target = match event_filename.filter(|name| !name.is_empty()) {
+            Some(name) => name == recorded.exe,
+            None => !current_exe.is_empty() && current_exe == recorded.exe,
+        };
+        return !(within_dedup && same_target);
+    }
+    if loader_mapped {
+        return false;
+    }
+    if recorded.injected {
+        return true;
+    }
+    if !current_exe.is_empty() && current_exe == recorded.exe && within_dedup {
+        return false;
+    }
+    true
+}
+
 impl fmt::Display for EventKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deduplicates_delayed_multi_source_exec_while_allowing_genuine_reexec() {
+        let injected = DoneExec {
+            exe: "/system/bin/app_process64".to_owned(),
+            recorded_ms: 1_000,
+            injected: true,
+        };
+        assert!(!should_clear_done_on_exec(
+            Some(&injected),
+            false,
+            Some("/system/bin/app_process64"),
+            "/system/bin/app_process64",
+            true,
+            1_005,
+        ));
+        assert!(!should_clear_done_on_exec(
+            Some(&injected),
+            false,
+            None,
+            "/system/bin/app_process64",
+            true,
+            10_000,
+        ));
+        assert!(should_clear_done_on_exec(
+            Some(&injected),
+            false,
+            Some("/system/bin/app_process64"),
+            "/system/bin/app_process64",
+            false,
+            1_002,
+        ));
+        assert!(should_clear_done_on_exec(
+            Some(&injected),
+            true,
+            Some("/system/bin/other"),
+            "/system/bin/app_process64",
+            true,
+            1_010,
+        ));
+        assert!(!should_clear_done_on_exec(
+            Some(&injected),
+            true,
+            Some("/system/bin/app_process64"),
+            "/system/bin/app_process64",
+            true,
+            1_010,
+        ));
+
+        let abandoned = DoneExec {
+            exe: "/system/bin/target".to_owned(),
+            recorded_ms: 2_000,
+            injected: false,
+        };
+        assert!(!should_clear_done_on_exec(
+            Some(&abandoned),
+            false,
+            Some("/system/bin/target"),
+            "/system/bin/target",
+            false,
+            2_050,
+        ));
+        assert!(should_clear_done_on_exec(
+            Some(&abandoned),
+            false,
+            Some("/system/bin/new_target"),
+            "/system/bin/new_target",
+            false,
+            2_050,
+        ));
+        assert!(should_clear_done_on_exec(
+            Some(&abandoned),
+            false,
+            Some("/system/bin/target"),
+            "/system/bin/target",
+            false,
+            2_600,
+        ));
     }
 }

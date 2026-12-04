@@ -1,0 +1,6 @@
+{
+  global:
+    znn_loader_init;
+  local:
+    *;
+};

@@ -80,23 +80,86 @@ bool parsePlan(const void* raw, Plan& out) {
   const auto* base = static_cast<const char*>(raw);
   const char* blob = base + kMinPlanBytes + records;
   const size_t blob_size = header.size - kMinPlanBytes - records;
-  const auto* mods =
-      reinterpret_cast<const ipc::PlanModule*>(base + kMinPlanBytes);
-  auto fail = [&] {
-    for (uint32_t i = 0; i < header.module_count; ++i) {
-      if (mods[i].fd >= 0) close(mods[i].fd);
-    }
-    return false;
-  };
+
+  ipc::PlanModule mods[ipc::kPlanMaxModules]{};
+  if (records > 0) {
+    memcpy(mods, base + kMinPlanBytes, records);
+  }
 
   out = Plan();
+  bool committed = false;
+  const int header_fds[5] = {header.loader_fd, header.inline_fd,
+                             header.inline_fallback_fd, header.plt_fd,
+                             header.plt_fallback_fd};
+  struct RawFdCleanup {
+    const int* plugin_entries;
+    const ipc::PlanModule* entries;
+    uint32_t count;
+    Plan* target;
+    bool* done;
+    ~RawFdCleanup() noexcept {
+      if (!*done) {
+        target->inline_fd = -1;
+        target->inline_fallback_fd = -1;
+        target->plt_fd = -1;
+        target->plt_fallback_fd = -1;
+        for (auto& owned : target->modules) {
+          owned.fd = -1;
+        }
+        target->modules.clear();
+
+        int seen[5 + ipc::kPlanMaxModules]{};
+        size_t seen_count = 0;
+        auto closeUnique = [&](int fd) {
+          if (fd < 0) return;
+          for (size_t i = 0; i < seen_count; ++i) {
+            if (seen[i] == fd) return;
+          }
+          seen[seen_count++] = fd;
+          close(fd);
+        };
+        for (size_t i = 0; i < 5; ++i) {
+          closeUnique(plugin_entries[i]);
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+          closeUnique(entries[i].fd);
+        }
+      }
+    }
+  } fd_guard{header_fds, mods, header.module_count, &out, &committed};
+
+  int unique_fds[5 + ipc::kPlanMaxModules]{};
+  size_t unique_count = 0;
+  auto trackUniqueFd = [&](int fd) -> bool {
+    if (fd < 0) return true;
+    for (size_t i = 0; i < unique_count; ++i) {
+      if (unique_fds[i] == fd) return false;
+    }
+    unique_fds[unique_count++] = fd;
+    return true;
+  };
+  for (size_t i = 0; i < 5; ++i) {
+    if (!trackUniqueFd(header_fds[i])) {
+      LOGE("boot plan: header duplicates descriptor %d", header_fds[i]);
+      return false;
+    }
+  }
+
   out.nonce = header.nonce;
   memcpy(out.token, header.token, sizeof(out.token));
+  out.inline_fd = header.inline_fd;
+  out.inline_fallback_fd = header.inline_fallback_fd;
+  out.plt_fd = header.plt_fd;
+  out.plt_fallback_fd = header.plt_fallback_fd;
   if (!blobString(blob, blob_size, header.inline_engine, out.inline_engine) ||
+      !blobString(blob, blob_size, header.inline_fallback_engine,
+                  out.inline_fallback_engine) ||
       !blobString(blob, blob_size, header.plt_engine, out.plt_engine) ||
+      !blobString(blob, blob_size, header.plt_fallback_engine,
+                  out.plt_fallback_engine) ||
       !blobString(blob, blob_size, header.debugdata, out.debugdata)) {
     LOGE("boot plan: option names are out of bounds");
-    return fail();
+    return false;
   }
 
   out.modules.reserve(header.module_count);
@@ -107,17 +170,25 @@ bool parsePlan(const void* raw, Plan& out) {
     m.index = mods[i].index;
     if (m.fd < 0) {
       LOGE("boot plan: module %u has no library descriptor", i);
-      return fail();
+      return false;
+    }
+    if (!trackUniqueFd(m.fd)) {
+      LOGE("boot plan: module %u duplicates descriptor %d", i, m.fd);
+      return false;
     }
     if (m.index >= ipc::kPlanMaxModules) {
       LOGE("boot plan: module %u has an implausible index %u", i, m.index);
-      return fail();
+      return false;
     }
     if (!blobString(blob, blob_size, mods[i].path, m.path)) {
       LOGE("boot plan: module %u path is out of bounds", i);
-      return fail();
+      return false;
     }
     out.modules.push_back(std::move(m));
+  }
+  committed = true;
+  if (header.loader_fd >= 0) {
+    close(header.loader_fd);
   }
   return true;
 }

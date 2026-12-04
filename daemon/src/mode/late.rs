@@ -19,16 +19,11 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
-use std::fs::{self, File};
-use std::io;
-use std::io::Read;
+use std::fs;
 use std::path::Path;
-use std::thread;
-use std::time::Duration;
 
 use crate::arch::Arch;
-use crate::config;
-use crate::daemon::{Daemon, ModeReason, Tracking};
+use crate::daemon::{Daemon, Tracking};
 use crate::elf;
 use crate::log::{logi, logw};
 use crate::maps;
@@ -37,22 +32,17 @@ use crate::ptrace_ops::read_registers;
 use crate::sys::Pid;
 use crate::sys::ptrace;
 use crate::sys::signal;
-use crate::sys::wait::{self, Status};
 use crate::trace::{State, Tracee, release_tracee, set_entry_breakpoint};
+
+use super::{
+    Candidate, INTERRUPT_TIMEOUT_MS, StopOutcome, stop_signal_of, stop_tracee, wait_for_stop,
+};
 
 /// How long a target is retried before it is written off. Waiting longer has no
 /// value: a process another tracer holds is held for its whole life.
 const HOLD_TIMEOUT_MS: u64 = 5000;
-const INTERRUPT_TIMEOUT_MS: u64 = 200;
 const LATE_DEFER_MS: u64 = 10_000;
-const LATE_SAFE_AGE_MS: u64 = 5000;
 const SWEEP_INTERVAL_MS: u64 = 2000;
-
-#[derive(Debug, Clone)]
-pub struct Candidate {
-    pub exe: String,
-    pub target_since_ms: u64,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seizure {
@@ -67,207 +57,10 @@ struct StoppedTarget {
     entry: usize,
     thumb: bool,
     pc: usize,
-    pc_thumb: bool,
     resume_signal: Option<i32>,
 }
 
 impl Daemon {
-    pub fn select_mode(&mut self) {
-        self.requested_mode = config::effective().mode;
-        self.mode_reason = None;
-        if self.requested_mode == config::MODE_PROC {
-            logi!("tracking mode forced to proc (poll /proc); init is never traced");
-            self.mode = Tracking::Proc;
-            return;
-        }
-        if self.requested_mode == config::MODE_PTRACE {
-            logi!("tracking mode forced to ptrace (trace init)");
-            self.mode = if self.seize_init() {
-                Tracking::Ptrace
-            } else {
-                self.mode_reason = Some(ModeReason::PtraceUnavailable);
-                Tracking::Proc
-            };
-            return;
-        }
-
-        if self.requested_mode == config::MODE_LATE {
-            if self.start_kernel_tracker() {
-                logi!(
-                    "tracking mode forced to late: kernel events are only an accelerator, init is never traced"
-                );
-            } else {
-                self.mode_reason = Some(ModeReason::KernelUnavailable);
-                logi!("tracking mode forced to late (poll /proc); init is never traced");
-            }
-            self.mode = Tracking::Late;
-            return;
-        }
-
-        if self.requested_mode == config::MODE_KERNEL {
-            if self.start_kernel_tracker() {
-                self.mode = Tracking::Kernel;
-                return;
-            }
-            logw!("kernel tracking is unavailable on this kernel; using proc (poll /proc)");
-            self.mode_reason = Some(ModeReason::KernelUnavailable);
-            self.mode = Tracking::Proc;
-            return;
-        }
-
-        if !monitor_present() {
-            if self.seize_init() {
-                self.stop_kernel_tracker();
-                self.mode = Tracking::Ptrace;
-                return;
-            }
-            self.mode_reason = Some(ModeReason::PtraceUnavailable);
-        }
-        if monitor_present() {
-            self.mode_reason = Some(ModeReason::OtherLoaderActive);
-            self.start_kernel_tracker();
-            logi!(
-                "another Zygisk-family loader is running; using late mode (never trace init, defer to it)"
-            );
-            self.mode = Tracking::Late;
-            return;
-        }
-        if self.start_kernel_tracker() {
-            self.mode = Tracking::Kernel;
-            return;
-        }
-        self.mode_reason = Some(ModeReason::KernelUnavailable);
-        self.mode = Tracking::Proc;
-    }
-
-    pub fn apply_requested_mode(&mut self) {
-        let wanted = config::effective().mode;
-        if wanted == self.requested_mode {
-            return;
-        }
-        self.requested_mode = wanted.clone();
-        self.mode_reason = None;
-
-        if wanted == config::MODE_LATE {
-            if self.mode == Tracking::Ptrace && !self.hand_over_init() {
-                self.mode_reason = Some(ModeReason::SwitchDeferred);
-                logw!("tracking mode late needs init to be handed over; staying in ptrace mode");
-                return;
-            }
-            if !self.start_kernel_tracker() {
-                self.mode_reason = Some(ModeReason::KernelUnavailable);
-                logw!("kernel tracking is unavailable on this kernel; late mode polls /proc");
-            }
-            self.mode = Tracking::Late;
-            self.state.dirty = true;
-            logw!(
-                "tracking mode changed to late; init is never traced and another tracer is deferred to"
-            );
-            return;
-        }
-
-        if wanted == config::MODE_KERNEL || wanted == config::MODE_AUTO {
-            if self.mode == Tracking::Kernel {
-                return;
-            }
-            if self.start_kernel_tracker() {
-                if self.mode == Tracking::Ptrace && !self.hand_over_init() {
-                    self.mode_reason = Some(ModeReason::SwitchDeferred);
-                    self.stop_kernel_tracker();
-                    logw!(
-                        "tracking mode kernel needs init to be handed over; staying in ptrace mode"
-                    );
-                    return;
-                }
-                self.mode = Tracking::Kernel;
-                self.state.dirty = true;
-                logw!("tracking mode changed to {wanted}; detached init and left /proc polling");
-                return;
-            }
-            logw!("kernel tracking is unavailable on this kernel; falling back");
-            self.mode_reason = Some(ModeReason::KernelUnavailable);
-        }
-
-        if self.mode == Tracking::Late && wanted == config::MODE_PROC {
-            self.stop_kernel_tracker();
-            self.mode = Tracking::Proc;
-            self.state.dirty = true;
-            logw!(
-                "tracking mode changed to proc; stopped the kernel event sources and switched to polling /proc"
-            );
-            return;
-        }
-
-        if wanted == config::MODE_PTRACE && self.mode != Tracking::Ptrace {
-            self.mode_reason = Some(ModeReason::RestartRequired);
-        }
-        if self.mode == Tracking::Kernel {
-            self.stop_kernel_tracker();
-            self.mode = Tracking::Proc;
-            self.state.dirty = true;
-            logw!(
-                "tracking mode changed to {wanted}; stopped the kernel event sources and switched to polling /proc (ptrace needs a restart)"
-            );
-            return;
-        }
-
-        if wanted == config::MODE_PROC && self.mode == Tracking::Ptrace {
-            if !self.hand_over_init() {
-                self.mode_reason = Some(ModeReason::SwitchDeferred);
-                logw!("tracking mode proc needs init to be handed over; staying in ptrace mode");
-                return;
-            }
-            self.mode = Tracking::Proc;
-            self.state.dirty = true;
-            logw!("tracking mode changed to proc; detached init and switched to polling /proc");
-        } else if wanted != config::MODE_PROC && self.mode == Tracking::Proc {
-            logw!(
-                "tracking mode {wanted} only applies on the next daemon start; staying in proc mode"
-            );
-        } else if wanted != config::MODE_PROC && self.mode == Tracking::Late {
-            logw!(
-                "tracking mode {wanted} only applies on the next daemon start; staying in late mode"
-            );
-        } else if wanted == config::MODE_PTRACE && self.mode != Tracking::Ptrace {
-            logw!(
-                "tracking mode ptrace only applies on the next daemon start; staying in {} mode",
-                self.mode.as_str()
-            );
-        }
-    }
-
-    pub fn hand_over_init(&mut self) -> bool {
-        if stop_tracee(1, INTERRUPT_TIMEOUT_MS).is_none() {
-            logw!("init (pid 1) does not stop; keeping it traced");
-            return false;
-        }
-        match ptrace::detach_result(1, None) {
-            Ok(()) => {
-                self.tracees.remove(&1);
-                true
-            }
-            Err(error) => {
-                logw!("cannot detach from init: {error}");
-                ptrace::cont(1, None);
-                false
-            }
-        }
-    }
-
-    fn seize_init(&mut self) -> bool {
-        logi!("tracing init (pid 1)");
-        if let Err(error) = ptrace::seize(1, ptrace::TRACING_OPTIONS) {
-            logw!(
-                "cannot seize init: {error} — another tracer holds pid 1; using proc mode (poll /proc) instead"
-            );
-            return false;
-        }
-        self.tracees
-            .insert(1, Tracee::new(State::Traced, Arch::Unknown));
-        logi!("successfully seized init");
-        true
-    }
-
     pub fn expire_pending(&mut self) {
         let now = procfs::now_ms();
         let expired: Vec<Pid> = self
@@ -283,14 +76,34 @@ impl Daemon {
             let Some(mut tracee) = self.tracees.remove(&pid) else {
                 continue;
             };
-            let Some(status) = stop_tracee(pid, INTERRUPT_TIMEOUT_MS) else {
-                logw!(
-                    "entry breakpoint for pid {pid} never hit, and it does not stop; retrying later"
-                );
-                tracee.deadline_ms = procfs::now_ms() + HOLD_TIMEOUT_MS;
-                self.tracees.insert(pid, tracee);
+            if !procfs::is_alive(pid) {
+                logw!("entry breakpoint tracee pid {pid} exited before expiry; dropping");
                 continue;
+            }
+            let status = match stop_tracee(pid, INTERRUPT_TIMEOUT_MS) {
+                StopOutcome::Stopped(status) => status,
+                StopOutcome::Gone => {
+                    logw!("entry breakpoint tracee pid {pid} is no longer traced by us; dropping");
+                    if procfs::is_alive(pid) {
+                        self.mark_done(pid, &tracee.exe, false);
+                    }
+                    continue;
+                }
+                StopOutcome::TimedOut => {
+                    if !procfs::is_alive(pid) {
+                        continue;
+                    }
+                    logw!(
+                        "entry breakpoint for pid {pid} never hit, and it does not stop; retrying later"
+                    );
+                    tracee.deadline_ms = procfs::now_ms() + HOLD_TIMEOUT_MS;
+                    self.tracees.insert(pid, tracee);
+                    continue;
+                }
             };
+            if status.is_exited() || status.is_signaled() {
+                continue;
+            }
 
             let at_entry = read_registers(pid, tracee.arch).is_ok_and(|regs| {
                 let pc = regs.pc();
@@ -300,6 +113,7 @@ impl Daemon {
                         && (pc == tracee.entry + 2 || pc == tracee.entry + 4))
             });
             if status.is_stopped() && at_entry {
+                tracee.deadline_ms = procfs::now_ms() + HOLD_TIMEOUT_MS;
                 self.tracees.insert(pid, tracee);
                 self.handle_event(pid, status);
                 continue;
@@ -307,10 +121,11 @@ impl Daemon {
 
             logw!("entry breakpoint for pid {pid} never hit (already past entry?), detaching");
             if status.is_stopped() {
+                let stop_signal = stop_signal_of(status);
                 release_tracee(pid, &tracee);
-                ptrace::detach(pid, None);
+                ptrace::detach(pid, tracee.resume_signal.or(stop_signal));
             }
-            self.done.insert(pid);
+            self.mark_done(pid, &tracee.exe, false);
         }
     }
 
@@ -353,13 +168,36 @@ impl Daemon {
             let Some(tracee) = self.tracees.remove(&pid) else {
                 continue;
             };
-            if stop_tracee(pid, INTERRUPT_TIMEOUT_MS).is_none() {
+            if !procfs::is_alive(pid) {
+                continue;
+            }
+            // Only interrupt tracees still parked before reaching the entry
+            // breakpoint. Tracees already executing remote calls (File/Dlopen/
+            // Dlsym/Dlerror/Init/Cleanup) must finish naturally via reap_traces()
+            // so we never teleport a thread out of dlopen/malloc holding locks.
+            if tracee.state != State::Entry {
                 self.tracees.insert(pid, tracee);
                 released = false;
                 continue;
             }
+            let status = match stop_tracee(pid, INTERRUPT_TIMEOUT_MS) {
+                StopOutcome::Stopped(status) => status,
+                StopOutcome::Gone => continue,
+                StopOutcome::TimedOut => {
+                    if !procfs::is_alive(pid) {
+                        continue;
+                    }
+                    self.tracees.insert(pid, tracee);
+                    released = false;
+                    continue;
+                }
+            };
+            if status.is_exited() || status.is_signaled() {
+                continue;
+            }
+            let stop_signal = stop_signal_of(status);
             release_tracee(pid, &tracee);
-            ptrace::detach(pid, None);
+            ptrace::detach(pid, tracee.resume_signal.or(stop_signal));
         }
         released
     }
@@ -399,7 +237,7 @@ impl Daemon {
 
             let exe = procfs::read_exe_path(pid);
             if exe.is_empty() {
-                continue; // zombie or gone; pruned below
+                continue;
             }
             let is_target = crate::targets::matches(&self.targets, &exe);
             active |= is_target;
@@ -471,6 +309,7 @@ impl Daemon {
         self.candidates.retain(|pid, _| seen.contains(pid));
         self.ignored.retain(|pid| seen.contains(pid));
         self.done.retain(|pid| seen.contains(pid));
+        self.done_exec.retain(|pid, _| seen.contains(pid));
         self.yielded.retain(|pid| seen.contains(pid));
         self.proc_scan_active = active;
         self.last_proc_scan_ms = now;
@@ -485,17 +324,19 @@ impl Daemon {
     /// the reason we cannot inject into a process at all — a process has exactly
     /// one tracer — so it is reported instead of being dropped in silence.
     fn abandon(&mut self, pid: Pid, exe: &str) {
+        let arch = elf::header_of_file(Path::new(&format!("/proc/{pid}/exe")))
+            .map_or(Arch::Unknown, |header| elf::arch_of(&header));
         let holder = procfs::foreign_tracer(pid)
             .map(procfs::process_exe)
             .unwrap_or_default();
         if holder.is_empty() {
             logw!("{exe} (pid {pid}) was never injectable; giving up");
-            self.record_failure(pid, exe, "no injection window");
+            self.record_failure(pid, exe, arch, "no injection window");
         } else {
             logw!("{exe} (pid {pid}) is still held by {holder}; giving up");
-            self.record_failure(pid, exe, &format!("held by {holder}"));
+            self.record_failure(pid, exe, arch, &format!("held by {holder}"));
         }
-        self.done.insert(pid);
+        self.mark_done(pid, exe, false);
         self.candidates.remove(&pid);
     }
 
@@ -507,7 +348,9 @@ impl Daemon {
         match self.seize_target(pid, exe) {
             Seizure::Retry => {}
             Seizure::Seized | Seizure::GiveUp => {
-                self.done.insert(pid);
+                if !self.done.contains(&pid) {
+                    self.mark_done(pid, exe, false);
+                }
                 self.candidates.remove(&pid);
             }
         }
@@ -537,7 +380,9 @@ impl Daemon {
             }
             Seizure::Seized | Seizure::GiveUp => {
                 self.deferred.remove(&pid);
-                self.done.insert(pid);
+                if !self.done.contains(&pid) {
+                    self.mark_done(pid, exe, false);
+                }
                 self.candidates.remove(&pid);
             }
         }
@@ -573,16 +418,18 @@ impl Daemon {
             }
 
             let exe = procfs::read_exe_path(pid);
+            let arch = elf::header_of_file(Path::new(&format!("/proc/{pid}/exe")))
+                .map_or(Arch::Unknown, |header| elf::arch_of(&header));
             let holder = procfs::process_exe(tracer);
             if holder.is_empty() {
                 logw!("{exe} (pid {pid}) is still held by pid {tracer}; giving up");
-                self.record_failure(pid, &exe, "no injection window");
+                self.record_failure(pid, &exe, arch, "no injection window");
             } else {
                 logw!("{exe} (pid {pid}) is still held by {holder}; giving up");
-                self.record_failure(pid, &exe, &format!("held by {holder}"));
+                self.record_failure(pid, &exe, arch, &format!("held by {holder}"));
             }
             self.deferred.remove(&pid);
-            self.done.insert(pid);
+            self.mark_done(pid, &exe, false);
         }
     }
 
@@ -636,18 +483,41 @@ impl Daemon {
             return self.arm_entry_injection(pid, exe, stopped);
         }
 
-        let single_threaded = procfs::is_single_threaded(pid);
-        let young = procfs::process_age_ms(pid).is_some_and(|age| age < LATE_SAFE_AGE_MS);
-        if !single_threaded && !young {
+        if !procfs::is_single_threaded(pid) {
             logw!(
                 "{exe} (pid {pid}) is a running multithreaded process; it is unsafe to inject late"
             );
             self.record_failure(
                 pid,
                 exe,
+                stopped.arch,
                 "unsafe to inject late into a running multithreaded process",
             );
-            ptrace::detach(pid, None);
+            ptrace::detach(pid, stopped.resume_signal);
+            return Seizure::GiveUp;
+        }
+
+        let stopped_pc = if stopped.arch == Arch::Arm32 {
+            stopped.pc & !1
+        } else {
+            stopped.pc
+        };
+        let bp_len = stopped.arch.breakpoint(stopped.thumb).len();
+        let overlaps_entry_bp = bp_len == 0
+            || (stopped_pc >= stopped.entry && stopped_pc < stopped.entry.saturating_add(bp_len));
+        if stopped.entry == 0 || overlaps_entry_bp {
+            logw!(
+                "{exe} (pid {pid}): no safe return breakpoint for late injection (entry {:#x}, pc {:#x}); skipping",
+                stopped.entry,
+                stopped.pc
+            );
+            self.record_failure(
+                pid,
+                exe,
+                stopped.arch,
+                "no safe return breakpoint for late injection",
+            );
+            ptrace::detach(pid, stopped.resume_signal);
             return Seizure::GiveUp;
         }
 
@@ -658,24 +528,21 @@ impl Daemon {
         } else {
             self.loader32.to_string_lossy().into_owned()
         };
-        tracee.entry = if stopped.arch == Arch::Arm32 {
-            stopped.pc & !1
-        } else {
-            stopped.pc
-        };
-        tracee.thumb = stopped.pc_thumb;
-        let thumb = tracee.thumb;
-        if !set_entry_breakpoint(pid, &mut tracee, thumb) {
+        tracee.entry = stopped.entry;
+        tracee.thumb = stopped.thumb;
+        tracee.resume_signal = stopped.resume_signal;
+        if !set_entry_breakpoint(pid, &mut tracee, stopped.thumb) {
             logw!("{exe} (pid {pid}): cannot arm the late breakpoint; skipping");
-            ptrace::detach(pid, None);
+            ptrace::detach(pid, stopped.resume_signal);
             return Seizure::GiveUp;
         }
         if !self.begin_late_injection(pid, &mut tracee) {
             return Seizure::GiveUp;
         }
         logi!(
-            "seized {exe} (pid {pid}) past its entry (pc {:#x}); injecting late ({})",
+            "seized {exe} (pid {pid}) past its entry (pc {:#x}, return trap {:#x}); injecting late ({})",
             stopped.pc,
+            stopped.entry,
             if stopped.is_64 { "64-bit" } else { "32-bit" }
         );
         Seizure::Seized
@@ -691,14 +558,24 @@ impl Daemon {
                 "{exe} (pid {pid}) is already past its entry (pc {:#x}); instance missed",
                 stopped.pc
             );
-            self.record_failure(pid, exe, "injection window missed (already past its entry)");
-            ptrace::detach(pid, None);
+            self.record_failure(
+                pid,
+                exe,
+                stopped.arch,
+                "injection window missed (already past its entry)",
+            );
+            ptrace::detach(pid, stopped.resume_signal);
             return Seizure::GiveUp;
         }
         self.arm_entry_injection(pid, exe, stopped)
     }
 
     fn seize_and_stop(&mut self, pid: Pid, exe: &str) -> Result<StoppedTarget, Seizure> {
+        if procfs::is_binfmt_translator(exe) {
+            logi!("skipping {exe} (pid {pid}): native bridge binfmt_misc translator runner");
+            return Err(Seizure::GiveUp);
+        }
+
         if let Some(tracer) = procfs::foreign_tracer(pid) {
             if self.yielded.insert(tracer) {
                 logi!(
@@ -721,17 +598,29 @@ impl Daemon {
             );
             return Err(Seizure::GiveUp);
         }
+        if !arch.compatible_with_host() {
+            logw!(
+                "skipping {exe} (pid {pid}): target architecture {arch:?} is incompatible with host ISA (native bridge / binfmt_misc)"
+            );
+            return Err(Seizure::GiveUp);
+        }
+        if !crate::targets::has_library_for(&self.modules, exe, arch) {
+            if !crate::targets::has_any_resolved_library(&self.modules, exe) {
+                logw!(
+                    "{exe} (pid {pid}): declared module library is missing or unreadable; skipping"
+                );
+                self.record_failure(pid, exe, Arch::Unknown, "missing module library");
+            }
+            return Err(Seizure::GiveUp);
+        }
 
         let mut base = 0;
         let mut has_loader = false;
         for entry in maps::parse_for_pid(pid) {
-            if entry.offset == 0 && procfs::map_path_equals_exe(&entry.path, exe) {
+            if base == 0 && entry.offset == 0 && procfs::map_path_equals_exe(&entry.path, exe) {
                 base = entry.start;
             }
-            if entry.path.contains("libzn_loader.so")
-                || entry.path.contains("memfd:loader")
-                || entry.path.contains("memfd:znn-loader")
-            {
+            if procfs::is_loader_map_path(&entry.path) {
                 has_loader = true;
             }
         }
@@ -746,6 +635,7 @@ impl Daemon {
             logw!(
                 "{exe} (pid {pid}) already carries the ZNN loader (fork of an injected process); skipping"
             );
+            self.mark_done(pid, exe, true);
             return Err(Seizure::GiveUp);
         }
 
@@ -770,7 +660,7 @@ impl Daemon {
         }
 
         let deadline = procfs::now_ms() + INTERRUPT_TIMEOUT_MS;
-        let Some(status) = wait_for_stop(pid, deadline) else {
+        let StopOutcome::Stopped(status) = wait_for_stop(pid, deadline) else {
             logw!("{exe} (pid {pid}): never stopped after being interrupted; skipping");
             ptrace::detach(pid, None);
             return Err(Seizure::GiveUp);
@@ -780,7 +670,7 @@ impl Daemon {
             return Err(Seizure::GiveUp);
         }
         let mut resume_signal = None;
-        if status.is_stopped() {
+        if status.is_stopped() && status.trap_event() == 0 {
             let stopped_by = status.stop_signal();
             if stopped_by != signal::SIGTRAP {
                 resume_signal = Some(stopped_by);
@@ -789,7 +679,7 @@ impl Daemon {
 
         let Ok(regs) = read_registers(pid, arch) else {
             logw!("{exe} (pid {pid}): cannot read its registers; skipping");
-            ptrace::detach(pid, None);
+            ptrace::detach(pid, resume_signal);
             return Err(Seizure::GiveUp);
         };
 
@@ -823,7 +713,6 @@ impl Daemon {
             entry,
             thumb,
             pc: regs.pc(),
-            pc_thumb: arch == Arch::Arm32 && regs.thumb(),
             resume_signal,
         })
     }
@@ -841,7 +730,7 @@ impl Daemon {
         tracee.deadline_ms = procfs::now_ms() + 3000;
         if !set_entry_breakpoint(pid, &mut tracee, stopped.thumb) {
             logw!("{exe} (pid {pid}): cannot arm the entry breakpoint; skipping");
-            ptrace::detach(pid, None);
+            ptrace::detach(pid, stopped.resume_signal);
             return Seizure::GiveUp;
         }
         self.tracees.insert(pid, tracee);
@@ -854,58 +743,4 @@ impl Daemon {
         ptrace::cont(pid, stopped.resume_signal);
         Seizure::Seized
     }
-}
-
-/// The tracer that holds init, when it is not us. Exact, and independent of any
-/// process name: whoever traces pid 1 owns the spawn path.
-pub(crate) fn init_holder() -> Option<Pid> {
-    procfs::foreign_tracer(1)
-}
-
-fn wait_for_stop(pid: Pid, deadline: u64) -> Option<Status> {
-    loop {
-        match wait::waitpid(pid, wait::WALL | wait::WNOHANG) {
-            Ok(Some((waited, status))) if waited == pid => return Some(status),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        }
-        if procfs::now_ms() >= deadline {
-            return None;
-        }
-        thread::sleep(Duration::from_micros(500));
-    }
-}
-
-fn stop_tracee(pid: Pid, timeout_ms: u64) -> Option<Status> {
-    ptrace::interrupt(pid).ok()?;
-    wait_for_stop(pid, procfs::now_ms() + timeout_ms)
-}
-
-pub(crate) fn monitor_present() -> bool {
-    init_holder().is_some() || zygisk_named_present()
-}
-
-fn zygisk_named_present() -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let file_name = entry.file_name();
-        let name = file_name.to_string_lossy();
-        if !name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-            continue;
-        }
-        let Ok(mut file) = File::open(format!("/proc/{name}/comm")) else {
-            continue;
-        };
-        let mut comm = [0u8; 63];
-        let Ok(read) = file.read(&mut comm) else {
-            continue;
-        };
-        if comm[..read].windows(6).any(|window| window == b"zygisk") {
-            return true;
-        }
-    }
-    false
 }

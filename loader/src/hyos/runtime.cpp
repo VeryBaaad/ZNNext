@@ -21,12 +21,17 @@
 
 #include "hyos/runtime.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <unistd.h>
 
 #include <mutex>
 
+#include "hook/engine.h"
 #include "hyos/hooks.h"
 #include "hyos/state.h"
 #include "log.h"
@@ -34,7 +39,25 @@
 namespace znn::hyos {
 namespace {
 
-std::mutex g_register_mutex;
+std::mutex& registerMutex() {
+  static auto* m = new std::mutex();
+  return *m;
+}
+
+void runtimeAtforkPrepare() {
+  registerMutex().lock();
+  atForkPrepare();
+}
+
+void runtimeAtforkParent() {
+  atForkParent();
+  registerMutex().unlock();
+}
+
+void runtimeAtforkChild() {
+  atForkChild();
+  registerMutex().unlock();
+}
 
 const ZygiskNextRuntime kRuntime = {
     .type = ZN_RUNTIME_HYOS,
@@ -44,14 +67,18 @@ const ZygiskNextRuntime kRuntime = {
 
 }  // namespace
 
-bool active() { return state().active; }
+bool active() { return state().active.load(std::memory_order_acquire); }
 
-void setActive(bool value) { state().active = value; }
+void setActive(bool value) {
+  state().active.store(value, std::memory_order_release);
+}
 
 void deliverAppSpecialized(const char* pkg_name, const char* se_info) {
   State& s = state();
-  if (!s.in_child || s.module_count.load(std::memory_order_acquire) == 0)
+  if (!s.in_child.load(std::memory_order_acquire) ||
+      s.module_count.load(std::memory_order_acquire) == 0) {
     return;
+  }
   bool expected = false;
   if (!s.fired.compare_exchange_strong(expected, true,
                                        std::memory_order_acq_rel,
@@ -59,18 +86,79 @@ void deliverAppSpecialized(const char* pkg_name, const char* se_info) {
     return;
   }
 
-  static char process_name[256];
-  static char package_name[256];
-  static char se_info_buf[512];
+  char process_name[256] = {};
+  char package_name[256] = {};
+  char se_info_buf[512] = {};
 
-  if (s.name_state.load(std::memory_order_acquire) == kNameReady) {
-    strlcpy(process_name, s.captured_name, sizeof(process_name));
-  } else {
-    // fallback
-    process_name[0] = '\0';
-    if (prctl(PR_GET_NAME, process_name, 0, 0, 0) != 0 ||
-        process_name[0] == '\0') {
+  {
+    const int cmd_fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+    if (cmd_fd >= 0) {
+      char cmd_buf[256] = {};
+      size_t got = 0;
+      while (got + 1 < sizeof(cmd_buf)) {
+        const ssize_t n =
+            read(cmd_fd, cmd_buf + got, sizeof(cmd_buf) - 1 - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        got += static_cast<size_t>(n);
+      }
+      close(cmd_fd);
+      size_t arg0_len = strnlen(cmd_buf, got);
+      while (arg0_len > 0 &&
+             (cmd_buf[arg0_len - 1] == ' ' || cmd_buf[arg0_len - 1] == '\t')) {
+        --arg0_len;
+      }
+      cmd_buf[arg0_len] = '\0';
+      const char* slash = strrchr(cmd_buf, '/');
+      const char* base = slash ? slash + 1 : cmd_buf;
+      if (cmd_buf[0] != '\0' && strcmp(base, "hyos_spawner") != 0 &&
+          strncmp(cmd_buf, "<pre-initialize", 15) != 0) {
+        strlcpy(process_name, cmd_buf, sizeof(process_name));
+      }
+    }
+  }
+
+  int state_now = s.name_state.load(std::memory_order_acquire);
+  if (process_name[0] == '\0') {
+    for (int spins = 0; state_now == kNameWriting && spins < 10000; ++spins) {
+      sched_yield();
+      state_now = s.name_state.load(std::memory_order_acquire);
+    }
+  }
+  if (process_name[0] == '\0' && state_now == kNameReady) {
+    bool locked_name = false;
+    for (int spins = 0; spins < 4096; ++spins) {
+      int cur = kNameReady;
+      if (s.name_state.compare_exchange_weak(cur, kNameWriting,
+                                             std::memory_order_acq_rel,
+                                             std::memory_order_acquire)) {
+        locked_name = true;
+        break;
+      }
+      if (cur == kNameEmpty) break;
+      if (cur == kNameWriting) sched_yield();
+    }
+    if (locked_name) {
+      strlcpy(process_name, s.captured_name, sizeof(process_name));
+      s.name_state.store(kNameReady, std::memory_order_release);
+    }
+  }
+  if (process_name[0] == '\0') {
+    char comm[32] = {};
+    if (prctl(PR_GET_NAME, comm, 0, 0, 0) == 0 && comm[0] != '\0' &&
+        strcmp(comm, "hyos_spawner") != 0 &&
+        strncmp(comm, "<pre-initialize", 15) != 0) {
+      strlcpy(process_name, comm, sizeof(process_name));
+    } else if (pkg_name && pkg_name[0] != '\0') {
+      strlcpy(process_name, pkg_name, sizeof(process_name));
+    } else {
       strlcpy(process_name, "hyos_app", sizeof(process_name));
+    }
+  }
+  if (pkg_name && strlen(process_name) == 15) {
+    const size_t pkg_len = strlen(pkg_name);
+    if (pkg_len > 15 && strcmp(pkg_name + (pkg_len - 15), process_name) == 0) {
+      strlcpy(process_name, pkg_name, sizeof(process_name));
     }
   }
   strlcpy(package_name, pkg_name ? pkg_name : "", sizeof(package_name));
@@ -80,19 +168,18 @@ void deliverAppSpecialized(const char* pkg_name, const char* se_info) {
   LOGI("HYOS app specialized: process=%s package=%s se_info=%s", process_name,
        package_name, se_info_buf);
   int count = s.module_count.load(std::memory_order_acquire);
+  for (int i = 0; i < count; ++i) {
+    if (!s.modules[i].onAppSpecialized) continue;
 #if defined(__cpp_exceptions)
-  try {
+    try {
 #endif
-    for (int i = 0; i < count; ++i) {
-      if (s.modules[i].onAppSpecialized) {
-        s.modules[i].onAppSpecialized(&args);
-      }
+      s.modules[i].onAppSpecialized(&args);
+#if defined(__cpp_exceptions)
+    } catch (...) {
+      LOGE("HYOS: module %d failed onAppSpecialized with an exception", i);
     }
-#if defined(__cpp_exceptions)
-  } catch (...) {
-    LOGE("HYOS: a module failed onAppSpecialized with an exception");
-  }
 #endif
+  }
 }
 
 int registerModule(const void* module) {
@@ -111,7 +198,7 @@ int registerModule(const void* module) {
 #endif
     int index = 0;
     {
-      std::lock_guard<std::mutex> lk(g_register_mutex);
+      std::lock_guard<std::mutex> lk(registerMutex());
       index = s.module_count.load(std::memory_order_relaxed);
       if (index >= kMaxModules) {
         LOGE("HYOS: too many modules registered (max %d)", kMaxModules);
@@ -119,13 +206,21 @@ int registerModule(const void* module) {
       }
       s.modules[index] = *m;
       s.module_count.store(index + 1, std::memory_order_release);
-      if (!s.in_child && !s.atfork_registered) {
-        s.atfork_registered = true;
-        pthread_atfork(atForkPrepare, nullptr, atForkChild);
-      }
     }
 
-    installHooks();
+    if (s.is_spawner.load(std::memory_order_acquire) &&
+        !s.in_child.load(std::memory_order_acquire)) {
+      (void)hook::acquirePltBackend();
+      (void)hook::acquireInlineBackend();
+      static auto* atfork_once = new std::once_flag();
+      std::call_once(*atfork_once, [&]() {
+        (void)registerMutex();
+        s.spawner_pid.store(getpid(), std::memory_order_release);
+        pthread_atfork(runtimeAtforkPrepare, runtimeAtforkParent,
+                       runtimeAtforkChild);
+      });
+      installHooks();
+    }
     LOGI("HYOS: module registered (%d)", index + 1);
     return ZN_SUCCESS;
 #if defined(__cpp_exceptions)

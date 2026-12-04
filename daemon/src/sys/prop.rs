@@ -19,12 +19,14 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
+#[cfg(target_os = "android")]
 use std::ffi::{CStr, CString, c_char};
 
 use nix::sys::utsname::uname;
 
 /// Read a bionic system property. The property area is specific to Android's C
 /// library, so no crate models it.
+#[cfg(target_os = "android")]
 pub fn system_property(key: &str) -> Option<String> {
     let key = CString::new(key).ok()?;
     let mut value = [0 as c_char; libc::PROP_VALUE_MAX as usize];
@@ -37,6 +39,11 @@ pub fn system_property(key: &str) -> Option<String> {
             .to_string_lossy()
             .into_owned(),
     )
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn system_property(_key: &str) -> Option<String> {
+    None
 }
 
 pub fn kernel_release() -> Option<String> {

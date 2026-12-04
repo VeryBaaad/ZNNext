@@ -1,0 +1,7 @@
+{
+  global:
+    znn_plt_backend_query;
+    znn_backend_bind_host;
+  local:
+    *;
+};

@@ -27,6 +27,8 @@ namespace znn::hyos {
 void installHooks();
 
 void atForkPrepare();
+void atForkParent();
 void atForkChild();
+void onForkChildState();
 
 }  // namespace znn::hyos

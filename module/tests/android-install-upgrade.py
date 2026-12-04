@@ -78,6 +78,19 @@ def test_install(serial, apk, initial, upgrade):
             check=True,
         )
 
+        symlink_zip = temp / "symlink-webroot.zip"
+        shutil.copyfile(upgrade, symlink_zip)
+        with zipfile.ZipFile(symlink_zip, "a") as zf:
+            info = zipfile.ZipInfo("webroot/evil-link")
+            info.create_system = 3
+            info.external_attr = 0o120777 << 16
+            zf.writestr(info, "index.html")
+
+        traversal_zip = temp / "traversal.zip"
+        shutil.copyfile(upgrade, traversal_zip)
+        with zipfile.ZipFile(traversal_zip, "a") as zf:
+            zf.writestr("../escape.txt", b"evil")
+
         subprocess.run([*adb_command, "root"], check=True, timeout=30)
         subprocess.run([*adb_command, "wait-for-device"], check=True, timeout=120)
         if shell("id", "-u") != "0":
@@ -97,6 +110,8 @@ def test_install(serial, apk, initial, upgrade):
             "initial.zip": initial,
             "upgrade.zip": upgrade,
             "damaged.zip": damaged,
+            "symlink-webroot.zip": symlink_zip,
+            "traversal.zip": traversal_zip,
             "guest.sh": Path(__file__).with_name("android-install-guest.sh"),
         }
         for name, source in files.items():
