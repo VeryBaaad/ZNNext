@@ -55,11 +55,13 @@ impl Daemon {
         regs: Regs,
     ) -> bool {
         if purpose == FilePurpose::Loader && tracee.content.is_empty() {
-            let Some(content) = self.verified.loader_content(tracee.arch.is_64()) else {
-                loge!("cannot read the loader");
-                return false;
-            };
-            tracee.content = content.to_vec();
+            match self.verified.loader_content(tracee.arch.is_64()) {
+                Ok(content) => tracee.content = content,
+                Err(error) => {
+                    loge!("cannot read the loader: {error}");
+                    return false;
+                }
+            }
         }
 
         tracee.file_purpose = purpose;
@@ -483,47 +485,40 @@ impl Daemon {
 
         if inline_engine != "disable" {
             let soname = format!("libzn_inline_{inline_engine}.so");
-            if let Some(content) = self.verified.plugin_content(is_64, &soname) {
+            if self.verified.has_plugin(is_64, &soname) {
                 tracee.plugins.push(StagedPlugin {
                     slot: PluginSlot::InlinePrimary,
                     soname,
-                    content: content.to_vec(),
                 });
             } else {
                 logw!("pid {pid}: inline hook plugin {soname} is not available");
             }
 
-            if let Some(default_engine) =
-                config::inline_hook_options_for(abi)
-                    .into_iter()
-                    .find(|&candidate| {
-                        candidate != "disable"
-                            && self
-                                .verified
-                                .plugin_content(is_64, &format!("libzn_inline_{candidate}.so"))
-                                .is_some()
-                    })
-                && default_engine != inline_engine
+            if let Some(fallback_engine) = config::inline_fallback_candidates_for(abi)
+                .into_iter()
+                .find(|&candidate| {
+                    candidate != "disable"
+                        && candidate != inline_engine
+                        && self
+                            .verified
+                            .has_plugin(is_64, &format!("libzn_inline_{candidate}.so"))
+                })
             {
-                let fb_soname = format!("libzn_inline_{default_engine}.so");
-                if let Some(content) = self.verified.plugin_content(is_64, &fb_soname) {
-                    inline_fallback_engine = default_engine.to_owned();
-                    tracee.plugins.push(StagedPlugin {
-                        slot: PluginSlot::InlineFallback,
-                        soname: fb_soname,
-                        content: content.to_vec(),
-                    });
-                }
+                let fb_soname = format!("libzn_inline_{fallback_engine}.so");
+                inline_fallback_engine = fallback_engine.to_owned();
+                tracee.plugins.push(StagedPlugin {
+                    slot: PluginSlot::InlineFallback,
+                    soname: fb_soname,
+                });
             }
         }
 
         if plt_engine != "disable" {
             let soname = format!("libzn_plt_{plt_engine}.so");
-            if let Some(content) = self.verified.plugin_content(is_64, &soname) {
+            if self.verified.has_plugin(is_64, &soname) {
                 tracee.plugins.push(StagedPlugin {
                     slot: PluginSlot::PltPrimary,
                     soname,
-                    content: content.to_vec(),
                 });
             } else {
                 logw!("pid {pid}: PLT hook plugin {soname} is not available");
@@ -536,20 +531,16 @@ impl Daemon {
                         candidate != "disable"
                             && self
                                 .verified
-                                .plugin_content(is_64, &format!("libzn_plt_{candidate}.so"))
-                                .is_some()
+                                .has_plugin(is_64, &format!("libzn_plt_{candidate}.so"))
                     })
                 && default_engine != plt_engine
             {
                 let fb_soname = format!("libzn_plt_{default_engine}.so");
-                if let Some(content) = self.verified.plugin_content(is_64, &fb_soname) {
-                    plt_fallback_engine = default_engine.to_owned();
-                    tracee.plugins.push(StagedPlugin {
-                        slot: PluginSlot::PltFallback,
-                        soname: fb_soname,
-                        content: content.to_vec(),
-                    });
-                }
+                plt_fallback_engine = default_engine.to_owned();
+                tracee.plugins.push(StagedPlugin {
+                    slot: PluginSlot::PltFallback,
+                    soname: fb_soname,
+                });
             }
         }
 
@@ -567,10 +558,30 @@ impl Daemon {
     }
 
     fn pump_plugins(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
-        if tracee.plugin_index < tracee.plugins.len() {
-            let content = {
+        let is_64 = tracee.arch.is_64();
+        while tracee.plugin_index < tracee.plugins.len() {
+            let (slot, soname) = {
                 let plugin = &tracee.plugins[tracee.plugin_index];
-                plugin.content.clone()
+                (plugin.slot, plugin.soname.clone())
+            };
+            let content = match self.verified.plugin_content(is_64, &soname) {
+                Ok(content) => content,
+                Err(error) => {
+                    logw!(
+                        "pid {pid}: cannot read verified hook plugin {soname}: {error}; skipping"
+                    );
+                    match slot {
+                        PluginSlot::InlineFallback => {
+                            tracee.plan_engines.inline_fallback_engine.clear();
+                        }
+                        PluginSlot::PltFallback => {
+                            tracee.plan_engines.plt_fallback_engine.clear();
+                        }
+                        PluginSlot::InlinePrimary | PluginSlot::PltPrimary => {}
+                    }
+                    tracee.plugin_index += 1;
+                    continue;
+                }
             };
             tracee.module_content = content;
 

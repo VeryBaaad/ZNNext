@@ -3,7 +3,6 @@ project(zn_loader)
 
 option(ZNN_ENABLE_RUST_BACKENDS "Build Rust FFI hook backends" ON)
 option(ZNN_ENABLE_FRIDA_GUM "Download and build Frida Gum hook backend" ON)
-option(ZNN_EH_FRAME_HDR "Emit .eh_frame_hdr in loader and plugin shared libraries" ON)
 
 set(ZNN_LEGACY_ABIS armeabi mips mips64)
 if (ANDROID_ABI IN_LIST ZNN_LEGACY_ABIS)
@@ -160,10 +159,10 @@ function(znn_add_backend_plugin kind target_suffix engine_name source_file)
     set_property(TARGET ${target_name} APPEND PROPERTY LINK_DEPENDS "${version_script}")
     target_compile_options(${target_name} PRIVATE -Wall -Wextra -fvisibility=hidden -fvisibility-inlines-hidden)
     if (NOT ZNN_LEGACY)
+        # All non-legacy plugins link zn_plugin_support (-fexceptions) and
+        # unwind across dlopenFd boundaries via LLVM libunwind PT_GNU_EH_FRAME.
         target_compile_options(${target_name} PRIVATE -funwind-tables)
-        if (ZNN_EH_FRAME_HDR)
-            target_link_options(${target_name} PRIVATE -Wl,--eh-frame-hdr)
-        endif ()
+        target_link_options(${target_name} PRIVATE -Wl,--eh-frame-hdr)
     endif ()
     if (ARG_EXCEPTIONS)
         target_compile_options(${target_name} PRIVATE -fexceptions -funwind-tables)
@@ -357,7 +356,7 @@ target_link_options(zn_loader PRIVATE
     -Wl,--exclude-libs,ALL
     "-Wl,--version-script=${ZNN_LOADER_VERSION_SCRIPT}"
 )
-if (NOT ZNN_LEGACY AND ZNN_EH_FRAME_HDR)
+if (NOT ZNN_LEGACY)
     target_link_options(zn_loader PRIVATE -Wl,--eh-frame-hdr)
 endif ()
 set_property(TARGET zn_loader APPEND PROPERTY LINK_DEPENDS "${ZNN_LOADER_VERSION_SCRIPT}")

@@ -64,11 +64,14 @@ bool writeCodeBytes(uintptr_t code_addr, const void* data, size_t len,
   size_t page_span = 0;
   if (!computePageRange(code_addr, len, &begin, &page_span)) return false;
 
-  if (makeCodePagesWritable(code_addr, len, orig_prot, true)) {
-    detail::inlineByteCopy(reinterpret_cast<void*>(code_addr), data, len);
-    __builtin___clear_cache(reinterpret_cast<char*>(code_addr),
-                            reinterpret_cast<char*>(code_addr + len));
-    return applyCodePageProtection(code_addr, len, orig_prot, is_unhook, true);
+  {
+    CodePageWriteGuard write_guard(code_addr, len, orig_prot, true, is_unhook);
+    if (write_guard.writable()) {
+      detail::inlineByteCopy(reinterpret_cast<void*>(code_addr), data, len);
+      __builtin___clear_cache(reinterpret_cast<char*>(code_addr),
+                              reinterpret_cast<char*>(code_addr + len));
+      return write_guard.finish(is_unhook);
+    }
   }
 
   const uintptr_t ps = detail::validPageSize();

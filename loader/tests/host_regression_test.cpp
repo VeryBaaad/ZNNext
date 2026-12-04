@@ -222,20 +222,101 @@ void testApplyFailureReleasesWriter() {
   znn::process::detail::g_prot_epoch.fetch_add(1, std::memory_order_acq_rel);
   EXPECT_FALSE(
       znn::process::applyCodePageProtection(addr, 4, orig, false, true));
-  auto it = znn::process::detail::g_bti_pages.find(addr & ~(ps - 1));
+  const uintptr_t page_base = addr & ~(ps - 1);
+  auto it = znn::process::detail::g_bti_pages.find(page_base);
   EXPECT_TRUE(it == znn::process::detail::g_bti_pages.end() ||
               it->second.active_writers == 0);
+#if defined(__aarch64__)
+  REQUIRE_TRUE(it != znn::process::detail::g_bti_pages.end());
+  EXPECT_EQ(it->second.non_bti_targets.count(addr), static_cast<size_t>(1));
+#endif
   while ((znn::process::detail::g_prot_epoch.load(std::memory_order_acquire) &
           1u) != 0) {
-    znn::process::detail::g_prot_epoch.fetch_add(1,
-                                                 std::memory_order_acq_rel);
+    znn::process::detail::g_prot_epoch.fetch_add(1, std::memory_order_acq_rel);
   }
   int prot = 0;
   bool exec = false;
   EXPECT_TRUE(znn::process::findMemoryProtection(addr, 4, &prot, &exec));
   EXPECT_TRUE(exec);
   EXPECT_EQ(prot & PROT_WRITE, 0);
+
+  // Verify RAII CodePageWriteGuard releases writer and restores RX on early
+  // scope exit without explicit finish().
+  {
+    znn::process::CodePageWriteGuard guard(addr, 4, orig, true, true);
+    EXPECT_TRUE(guard.writable());
+    auto active_it = znn::process::detail::g_bti_pages.find(page_base);
+    REQUIRE_TRUE(active_it != znn::process::detail::g_bti_pages.end());
+    EXPECT_EQ(active_it->second.active_writers, 1u);
+  }
+  auto post_it = znn::process::detail::g_bti_pages.find(page_base);
+  EXPECT_TRUE(post_it == znn::process::detail::g_bti_pages.end() ||
+              post_it->second.active_writers == 0);
+  EXPECT_TRUE(znn::process::findMemoryProtection(addr, 4, &prot, &exec));
+  EXPECT_TRUE(exec);
+  EXPECT_EQ(prot & PROT_WRITE, 0);
+
+  znn::process::detail::g_bti_pages.erase(page_base);
   munmap(page, ps);
+#endif
+}
+
+void testSyncMapsWithEpochHighContention() {
+#if defined(__linux__)
+  const long raw_ps = sysconf(_SC_PAGESIZE);
+  const size_t ps = raw_ps > 0 ? static_cast<size_t>(raw_ps) : 4096u;
+  constexpr int kPages = 4;
+  void* region = mmap(nullptr, ps * kPages, PROT_READ | PROT_EXEC,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  REQUIRE_TRUE(region != MAP_FAILED);
+  const uintptr_t base = reinterpret_cast<uintptr_t>(region);
+
+  std::atomic<bool> stop{false};
+  std::atomic<int> unexpected_failures{0};
+  std::vector<std::thread> churners;
+  for (int i = 0; i < 4; ++i) {
+    churners.emplace_back([&, i]() {
+      const uintptr_t p = base + static_cast<size_t>(i) * ps;
+      while (!stop.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lk(znn::process::detail::g_bti_mutex);
+        znn::process::detail::ProtEpochWriterGuard eg;
+        (void)mprotect(reinterpret_cast<void*>(p), ps, PROT_READ | PROT_EXEC);
+      }
+    });
+  }
+
+  std::vector<std::thread> readers;
+  for (int t = 0; t < 4; ++t) {
+    readers.emplace_back([&, t]() {
+      const uintptr_t addr = base + static_cast<size_t>(t % kPages) * ps;
+      for (int iter = 0; iter < 40; ++iter) {
+        int prot = 0;
+        bool exec = false;
+        if (!znn::process::findMemoryProtection(addr, 4, &prot, &exec) ||
+            !exec) {
+          unexpected_failures.fetch_add(1, std::memory_order_relaxed);
+          continue;
+        }
+        znn::process::CodePageWriteGuard wg(addr, 4, prot, true, true);
+        if (!wg.writable() || !wg.finish(true)) {
+          unexpected_failures.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+
+  for (auto& r : readers) r.join();
+  stop.store(true, std::memory_order_relaxed);
+  for (auto& c : churners) c.join();
+
+  EXPECT_EQ(unexpected_failures.load(), 0);
+  for (int i = 0; i < kPages; ++i) {
+    const uintptr_t p = base + static_cast<size_t>(i) * ps;
+    auto it = znn::process::detail::g_bti_pages.find(p);
+    EXPECT_TRUE(it == znn::process::detail::g_bti_pages.end() ||
+                it->second.active_writers == 0);
+  }
+  munmap(region, ps * kPages);
 #endif
 }
 
@@ -1287,6 +1368,7 @@ int main() {
   testStagedFd64BitInode();
   testComputePageRangeTopPage();
   testApplyFailureReleasesWriter();
+  testSyncMapsWithEpochHighContention();
   testChainedInlineHookStateMachine();
   testBtiMultiVmaAndIdentity();
   testPltAlignedPhdrAndBinarySearch();

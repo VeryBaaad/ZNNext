@@ -19,12 +19,17 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, Read, Seek};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use machikado_rs::{FileEntry, verify};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 use crate::daemon::MODULE_ID;
 use crate::mazoku::ORG_PUBLIC_KEY;
@@ -69,28 +74,78 @@ const ALLOWED_DIRECTORIES: [&str; 7] = [
 pub(crate) struct VerifiedModule {
     pub root_fd: OwnedFd,
     pub version: Option<String>,
-    files: Vec<(String, Vec<u8>)>,
+    digests: BTreeMap<String, [u8; 32]>,
 }
 
 impl VerifiedModule {
-    pub(crate) fn loader_content(&self, is_64: bool) -> Option<&[u8]> {
+    pub(crate) fn has_file(&self, relative_path: &str) -> bool {
+        self.digests.contains_key(relative_path)
+    }
+
+    pub(crate) fn has_plugin(&self, is_64: bool, soname: &str) -> bool {
+        let key = format!("{}/plugins/{soname}", if is_64 { "lib64" } else { "lib" });
+        self.digests.contains_key(&key)
+    }
+
+    pub(crate) fn plugin_paths(&self) -> impl Iterator<Item = &str> {
+        self.digests
+            .keys()
+            .map(String::as_str)
+            .filter(|path| path.starts_with("lib64/plugins/") || path.starts_with("lib/plugins/"))
+    }
+
+    pub(crate) fn open_verified_file(&self, relative_path: &str) -> io::Result<(File, Vec<u8>)> {
+        let Some(expected) = self.digests.get(relative_path) else {
+            return Err(with_path(
+                relative_path,
+                io::Error::from_raw_os_error(libc::ENOENT),
+            ));
+        };
+        let context = |error| with_path(relative_path, error);
+        let mut file = raw_fs::open_path_nofollow_components(self.root_fd.as_fd(), relative_path)
+            .map_err(context)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(context)?;
+        let actual = sha256_digest(&bytes);
+        if !bool::from(actual.ct_eq(expected)) {
+            return Err(with_path(
+                relative_path,
+                io::Error::new(io::ErrorKind::InvalidData, "verified file digest mismatch"),
+            ));
+        }
+        let _ = file.rewind();
+        Ok((file, bytes))
+    }
+
+    pub(crate) fn open_verified_exec(&self, relative_path: &str) -> io::Result<File> {
+        let (file, _) = self.open_verified_file(relative_path)?;
+        let meta = file
+            .metadata()
+            .map_err(|error| with_path(relative_path, error))?;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(with_path(
+                relative_path,
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "verified executable is not marked executable",
+                ),
+            ));
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn loader_content(&self, is_64: bool) -> io::Result<Vec<u8>> {
         let key = if is_64 {
             "lib64/libzn_loader.so"
         } else {
             "lib/libzn_loader.so"
         };
-        self.files
-            .iter()
-            .find(|(path, _)| path == key)
-            .map(|(_, content)| content.as_slice())
+        self.open_verified_file(key).map(|(_, bytes)| bytes)
     }
 
-    pub(crate) fn plugin_content(&self, is_64: bool, soname: &str) -> Option<&[u8]> {
+    pub(crate) fn plugin_content(&self, is_64: bool, soname: &str) -> io::Result<Vec<u8>> {
         let key = format!("{}/plugins/{soname}", if is_64 { "lib64" } else { "lib" });
-        self.files
-            .iter()
-            .find(|(path, _)| path == &key)
-            .map(|(_, content)| content.as_slice())
+        self.open_verified_file(&key).map(|(_, bytes)| bytes)
     }
 }
 
@@ -102,6 +157,10 @@ struct TreeScan {
 
 fn with_path(path: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{path}: {error}"))
+}
+
+fn sha256_digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 
 fn read_file_from_root(root_fd: BorrowedFd<'_>, relative_path: &str) -> io::Result<Vec<u8>> {
@@ -311,20 +370,17 @@ pub(crate) fn verify_module_open(module_dir: &Path) -> io::Result<VerifiedModule
         ));
     }
     let version = contents("module.prop.orig").and_then(version);
-    let files = entries
+    let digests = entries
         .into_iter()
-        .filter(|entry| {
-            entry.relative_path == "lib64/libzn_loader.so"
-                || entry.relative_path == "lib/libzn_loader.so"
-                || entry.relative_path.starts_with("lib/plugins/")
-                || entry.relative_path.starts_with("lib64/plugins/")
+        .map(|entry| {
+            let digest = sha256_digest(&entry.content);
+            (entry.relative_path, digest)
         })
-        .map(|entry| (entry.relative_path, entry.content))
         .collect();
     Ok(VerifiedModule {
         root_fd,
         version,
-        files,
+        digests,
     })
 }
 
@@ -543,6 +599,57 @@ mod tests {
             let err = collect_verified_tree(bad_fd.as_fd()).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn verified_module_enforces_root_fd_and_digest_against_post_verify_tampering() {
+        let base = temp_dir("tamper-guard");
+        let clean = base.join("clean");
+        populate_valid_tree(&clean);
+        fs::set_permissions(clean.join("bin/znnd32"), fs::Permissions::from_mode(0o755)).unwrap();
+
+        let root_fd = raw_fs::open_dir_nofollow(&clean).unwrap();
+        let (_, entries) = collect_verified_tree(root_fd.as_fd()).unwrap();
+        let digests = entries
+            .into_iter()
+            .map(|e| (e.relative_path, sha256_digest(&e.content)))
+            .collect();
+        let verified = VerifiedModule {
+            root_fd,
+            version: Some("2.0.0".to_owned()),
+            digests,
+        };
+
+        assert_eq!(verified.loader_content(false).unwrap(), b"loader32");
+        assert_eq!(
+            verified
+                .plugin_content(true, "libzn_inline_dobby.so")
+                .unwrap(),
+            b"p64"
+        );
+        assert!(verified.open_verified_exec("bin/znnd32").is_ok());
+
+        // In-place overwrite after verification must fail SHA-256 check.
+        fs::write(clean.join("lib/libzn_loader.so"), b"tampered-loader").unwrap();
+        let err = verified.loader_content(false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("digest mismatch"));
+
+        // Atomic rename replacement of a plugin must also fail SHA-256 check.
+        let staged = clean.join("lib64/plugins/.swap.so");
+        fs::write(&staged, b"evil-plugin").unwrap();
+        fs::rename(&staged, clean.join("lib64/plugins/libzn_inline_dobby.so")).unwrap();
+        let err = verified
+            .plugin_content(true, "libzn_inline_dobby.so")
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // Dropping execute bit on znnd32 must reject open_verified_exec.
+        fs::set_permissions(clean.join("bin/znnd32"), fs::Permissions::from_mode(0o644)).unwrap();
+        let err = verified.open_verified_exec("bin/znnd32").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -120,13 +120,14 @@ bool atomic_patch(uintptr_t address, const uint8_t* patch_code,
   // Keep PROT_EXEC across file-backed COW patching first so SELinux enforcing
   // does not deny re-enabling PROT_EXEC with FILE__EXECMOD; fall back to RW
   // only when single-threaded on strict W^X kernels.
-  bool made_writable = znn::process::makeCodePagesWritable(
-      address, patch_size, original_prot, keep_exec);
-  if (!made_writable && single_threaded) {
-    made_writable = znn::process::makeCodePagesWritable(address, patch_size,
-                                                        original_prot, false);
-  }
-  if (!made_writable) {
+  znn::process::CodePageWriteGuard exec_guard(address, patch_size,
+                                              original_prot, keep_exec, false);
+  znn::process::CodePageWriteGuard rw_guard(
+      (!exec_guard.writable() && single_threaded) ? address : 0, patch_size,
+      original_prot, false, false);
+  znn::process::CodePageWriteGuard& active_guard =
+      exec_guard.writable() ? exec_guard : rw_guard;
+  if (!active_guard.writable()) {
     return false;
   }
 
@@ -152,8 +153,7 @@ bool atomic_patch(uintptr_t address, const uint8_t* patch_code,
   }
 
   flush_instruction_cache(address, patch_size);
-  return znn::process::applyCodePageProtection(address, patch_size,
-                                               original_prot, false, true);
+  return active_guard.finish(false);
 }
 
 }  // namespace ur::memory

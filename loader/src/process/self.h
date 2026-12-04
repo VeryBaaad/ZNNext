@@ -77,6 +77,43 @@ bool applyCodePageProtection(uintptr_t code_addr, size_t span, int orig_prot,
                              bool is_unhook = false,
                              bool release_writer = true);
 
+class CodePageWriteGuard {
+ public:
+  CodePageWriteGuard(uintptr_t code_addr, size_t span, int orig_prot,
+                     bool keep_exec = true,
+                     bool default_is_unhook = true) noexcept
+      : addr_(code_addr),
+        span_(span),
+        orig_prot_(orig_prot),
+        default_is_unhook_(default_is_unhook),
+        writable_(
+            makeCodePagesWritable(code_addr, span, orig_prot, keep_exec)) {}
+
+  ~CodePageWriteGuard() noexcept {
+    if (writable_) {
+      (void)finish(default_is_unhook_);
+    }
+  }
+
+  CodePageWriteGuard(const CodePageWriteGuard&) = delete;
+  CodePageWriteGuard& operator=(const CodePageWriteGuard&) = delete;
+
+  bool writable() const noexcept { return writable_; }
+
+  bool finish(bool is_unhook) noexcept {
+    if (!writable_) return false;
+    writable_ = false;
+    return applyCodePageProtection(addr_, span_, orig_prot_, is_unhook, true);
+  }
+
+ private:
+  uintptr_t addr_ = 0;
+  size_t span_ = 0;
+  int orig_prot_ = 0;
+  bool default_is_unhook_ = true;
+  bool writable_ = false;
+};
+
 bool writeCodeBytes(uintptr_t code_addr, const void* data, size_t len,
                     int orig_prot, bool is_unhook = false);
 

@@ -923,8 +923,20 @@ def add_optimization_arguments(parser):
     group.add_argument("--icf", choices=["none", "safe", "all"])
     group.add_argument("--strip", choices=["none", "debug", "all"])
     group.add_argument("--unwind", choices=["full", "compact"])
-    group.add_argument("--eh-frame-hdr", dest="eh_frame_hdr", action="store_true", default=None)
-    group.add_argument("--no-eh-frame-hdr", dest="eh_frame_hdr", action="store_false", default=None)
+    group.add_argument(
+        "--eh-frame-hdr",
+        dest="eh_frame_hdr",
+        action="store_true",
+        default=None,
+        help="emit .eh_frame_hdr on abort-only Rust targets (C++ loader/plugins always retain PT_GNU_EH_FRAME)",
+    )
+    group.add_argument(
+        "--no-eh-frame-hdr",
+        dest="eh_frame_hdr",
+        action="store_false",
+        default=None,
+        help="omit .eh_frame_hdr on abort-only Rust targets",
+    )
     group.add_argument("--rosegment", dest="rosegment", action="store_true", default=None)
     group.add_argument("--no-rosegment", dest="rosegment", action="store_false", default=None)
     group.add_argument("--hash-style", choices=["gnu", "both"])

@@ -22,7 +22,7 @@
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Seek, Write};
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -226,7 +226,18 @@ fn prepare_stdin_fd(stdin_payload: &[u8]) -> io::Result<OwnedFd> {
     Ok(reader)
 }
 
-pub fn exec_with_stdin(executable: &Path, args: &[&str], stdin_payload: &[u8]) -> io::Error {
+pub fn exec_fd_with_stdin(
+    executable: BorrowedFd<'_>,
+    argv0: &OsStr,
+    args: &[&OsStr],
+    stdin_payload: &[u8],
+) -> io::Error {
+    let dup_raw = unsafe { libc::fcntl(executable.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    if dup_raw < 0 {
+        return io::Error::last_os_error();
+    }
+    // SAFETY: `fcntl(F_DUPFD_CLOEXEC)` created a fresh owned descriptor `>= 3`.
+    let exec_dup = unsafe { OwnedFd::from_raw_fd(dup_raw) };
     let reader = match prepare_stdin_fd(stdin_payload) {
         Ok(fd) => fd,
         Err(error) => return error,
@@ -234,8 +245,8 @@ pub fn exec_with_stdin(executable: &Path, args: &[&str], stdin_payload: &[u8]) -
     if let Err(error) = install_as_stdin(reader) {
         return error;
     }
-    super::fs::close_fds_from(3);
-    Command::new(executable).args(args).exec()
+    super::fs::close_fds_from_except(3, Some(exec_dup.as_raw_fd()));
+    exec_fd(exec_dup.as_fd(), argv0, args, &[])
 }
 
 pub fn exec_fd(

@@ -250,10 +250,15 @@ bool probeHookZzPermissions(uintptr_t code_addr, int orig_prot) {
   if (!process::probeAnonymousExecmem() || !process::probeAnonymousRwx()) {
     return false;
   }
-  if (!process::makeCodePagesWritable(code_addr, kCheckSpan, orig_prot, true)) {
+  process::CodePageWriteGuard probe_guard(code_addr, kCheckSpan, orig_prot,
+                                          true, true);
+  if (!probe_guard.writable()) {
     return false;
   }
-  restorePageProtection(code_addr, orig_prot, true, true);
+  if (!probe_guard.finish(true)) {
+    LOGW("hookzz: cannot restore protection at %p",
+         reinterpret_cast<void*>(code_addr));
+  }
   return true;
 }
 

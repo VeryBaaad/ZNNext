@@ -19,6 +19,7 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 #[cfg(target_os = "android")]
@@ -90,13 +91,16 @@ impl Daemon {
                     kernel.close_fds_in_child();
                 }
                 if let Some(znnd32) = helper32 {
-                    if !sys::fs::access(&znnd32, sys::fs::X_OK) {
-                        loge!(
-                            "companion: 32-bit helper {} is not available; cannot load {library}",
-                            znnd32.display()
-                        );
-                        sys::process::exit_now(1);
-                    }
+                    let znnd32_file = match self.verified.open_verified_exec("bin/znnd32") {
+                        Ok(file) => file,
+                        Err(error) => {
+                            loge!(
+                                "companion: verified 32-bit helper {} is not available ({error}); cannot load {library}",
+                                znnd32.display()
+                            );
+                            sys::process::exit_now(1);
+                        }
+                    };
                     let spec = CompanionSpec {
                         target_pid,
                         target_start_ticks,
@@ -112,9 +116,10 @@ impl Daemon {
                         loge!("companion: helper spec exceeds {MAX_SPEC_BYTES} bytes");
                         sys::process::exit_now(1);
                     }
-                    let error = sys::process::exec_with_stdin(
-                        &znnd32,
-                        &[crate::ctl::COMPANION_HELPER_FLAG],
+                    let error = sys::process::exec_fd_with_stdin(
+                        znnd32_file.as_fd(),
+                        znnd32.as_os_str(),
+                        &[OsStr::new(crate::ctl::COMPANION_HELPER_FLAG)],
                         &payload,
                     );
                     loge!("companion: cannot exec {}: {error}", znnd32.display());

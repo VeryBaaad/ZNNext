@@ -20,7 +20,6 @@
  */
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
 use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
@@ -422,18 +421,17 @@ impl Daemon {
             }
         };
 
-        let znnd_file =
-            match raw_fs::open_path_nofollow_components(verified.root_fd.as_fd(), "bin/znnd") {
-                Ok(file) => file,
-                Err(error) => {
-                    logw!(
-                        "hot update: cannot open verified bin/znnd in {}: {error}",
-                        update_dir.display()
-                    );
-                    self.hot_update_checked = Some((fingerprint, now + HOT_UPDATE_RETRY_MS));
-                    return;
-                }
-            };
+        let znnd_file = match verified.open_verified_file("bin/znnd") {
+            Ok((file, _)) => file,
+            Err(error) => {
+                logw!(
+                    "hot update: cannot open verified bin/znnd in {}: {error}",
+                    update_dir.display()
+                );
+                self.hot_update_checked = Some((fingerprint, now + HOT_UPDATE_RETRY_MS));
+                return;
+            }
+        };
         drop(verified.root_fd);
 
         if crate::update::running_from_file(&znnd_file) {
@@ -545,23 +543,43 @@ impl Daemon {
 
     fn check_loaders(&mut self) {
         let mut unreadable = 0;
+        let page_size = page::size();
         let skip_absent_loader32 = cfg!(target_pointer_width = "64")
             && !cfg!(target_arch = "riscv64")
             && system::secondary_abi().is_none();
-        for path in [&self.loader64, &self.loader32] {
-            if path == &self.loader32 && skip_absent_loader32 && !raw_fs::access(path, raw_fs::F_OK)
+        let expected_loaders = if cfg!(target_arch = "riscv64") {
+            [
+                ("lib64/libzn_loader.so", &self.loader64, true),
+                ("lib/libzn_loader.so", &self.loader32, true),
+            ]
+        } else if cfg!(target_pointer_width = "32") {
+            [
+                ("lib64/libzn_loader.so", &self.loader64, false),
+                ("lib/libzn_loader.so", &self.loader32, false),
+            ]
+        } else {
+            [
+                ("lib64/libzn_loader.so", &self.loader64, true),
+                ("lib/libzn_loader.so", &self.loader32, false),
+            ]
+        };
+
+        for (rel_path, path, expected_is_64) in expected_loaders {
+            if rel_path == "lib/libzn_loader.so"
+                && skip_absent_loader32
+                && !self.verified.has_file(rel_path)
             {
                 continue;
             }
-            if !raw_fs::access(path, raw_fs::R_OK) {
-                match fs::metadata(path) {
-                    Ok(_) => loge!("loader {} not readable", path.display()),
-                    Err(error) => loge!("loader {} not readable: {error}", path.display()),
+            let (file, bytes) = match self.verified.open_verified_file(rel_path) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    loge!("loader {} not readable: {error}", path.display());
+                    unreadable += 1;
+                    continue;
                 }
-                unreadable += 1;
-                continue;
-            }
-            match crate::sys::fs::lgetxattr(path, "security.selinux") {
+            };
+            match raw_fs::fgetxattr(&file, "security.selinux") {
                 Ok(label) => logi!(
                     "loader {} label {}",
                     path.display(),
@@ -572,69 +590,51 @@ impl Daemon {
                     path.display()
                 ),
             }
-        }
-        if unreadable > 0 {
-            self.state.status_reason = "cannot read the loader".to_owned();
-        }
-
-        let page_size = page::size();
-        for path in [&self.loader64, &self.loader32] {
-            let Some(align) = crate::elf::min_load_align(path) else {
-                continue;
-            };
-            if align < page_size {
+            if let Some(align) = crate::elf::min_load_align_bytes(&bytes)
+                && align < page_size
+            {
                 loge!(
                     "loader {} is only {align}-byte aligned, but this device uses {page_size}-byte pages",
                     path.display()
                 );
                 self.state.status_reason = format!("loader not {} KB aligned", page_size / 1024);
             }
-        }
-
-        let expected_loaders = if cfg!(target_arch = "riscv64") {
-            [(&self.loader64, true), (&self.loader32, true)]
-        } else if cfg!(target_pointer_width = "32") {
-            [(&self.loader64, false), (&self.loader32, false)]
-        } else {
-            [(&self.loader64, true), (&self.loader32, false)]
-        };
-        for (path, is_64) in expected_loaders {
-            let Some(header) = crate::elf::header_of_file(path) else {
-                continue;
-            };
-            if header.is_64 != is_64 {
+            if let Some(header) = crate::elf::header_of_bytes(&bytes)
+                && header.is_64 != expected_is_64
+            {
                 loge!(
                     "loader {} is {}-bit, but the daemon expects {}-bit",
                     path.display(),
                     if header.is_64 { 64 } else { 32 },
-                    if is_64 { 64 } else { 32 }
+                    if expected_is_64 { 64 } else { 32 }
                 );
                 self.state.status_reason = "loader architecture mismatch".to_owned();
             }
         }
+        if unreadable > 0 {
+            self.state.status_reason = "cannot read the loader".to_owned();
+        }
 
-        for dir in [
-            self.module_dir.join("lib64").join("plugins"),
-            self.module_dir.join("lib").join("plugins"),
-        ] {
-            let Ok(entries) = fs::read_dir(&dir) else {
+        let plugin_rel_paths: Vec<String> = self
+            .verified
+            .plugin_paths()
+            .filter(|rel| rel.ends_with(".so"))
+            .map(str::to_owned)
+            .collect();
+        for rel_path in plugin_rel_paths {
+            let Ok((_, bytes)) = self.verified.open_verified_file(&rel_path) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|ext| ext.to_str()) != Some("so") {
-                    continue;
-                }
-                if let Some(align) = crate::elf::min_load_align(&path)
-                    && align < page_size
-                {
-                    loge!(
-                        "hook plugin {} is only {align}-byte aligned, but this device uses {page_size}-byte pages",
-                        path.display()
-                    );
-                    self.state.status_reason =
-                        format!("hook plugin not {} KB aligned", page_size / 1024);
-                }
+            if let Some(align) = crate::elf::min_load_align_bytes(&bytes)
+                && align < page_size
+            {
+                let display = self.module_dir.join(&rel_path);
+                loge!(
+                    "hook plugin {} is only {align}-byte aligned, but this device uses {page_size}-byte pages",
+                    display.display()
+                );
+                self.state.status_reason =
+                    format!("hook plugin not {} KB aligned", page_size / 1024);
             }
         }
     }

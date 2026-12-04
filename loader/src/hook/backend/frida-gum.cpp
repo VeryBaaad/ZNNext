@@ -501,9 +501,13 @@ struct GumPatchScope {
 
 bool canPatchCodePages(uintptr_t code_addr, size_t span, int orig_prot,
                        const uint8_t* existing_bytes) {
-  if (process::makeCodePagesWritable(code_addr, span, orig_prot, true)) {
-    process::applyCodePageProtection(code_addr, span, orig_prot, true, true);
-    return true;
+  {
+    process::CodePageWriteGuard probe_guard(code_addr, span, orig_prot, true,
+                                            true);
+    if (probe_guard.writable()) {
+      (void)probe_guard.finish(true);
+      return true;
+    }
   }
   return process::writeCodeBytes(code_addr, existing_bytes, span, orig_prot,
                                  true);

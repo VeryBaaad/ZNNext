@@ -1470,6 +1470,54 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         self.assertIn('"color.seed": "Базовый цвет",', ru_i18n)
         self.assertNotIn("Цвет семени", ru_i18n)
 
+    def test_eh_frame_hdr_always_retained_for_exception_enabled_loader_and_plugins(self):
+        cmake = (ROOT / "loader" / "src" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertNotIn("ZNN_EH_FRAME_HDR", cmake)
+        self.assertGreaterEqual(
+            cmake.count("target_link_options(") and cmake.count("-Wl,--eh-frame-hdr"),
+            2,
+        )
+
+        hook_cpp = (ROOT / "loader" / "src" / "api" / "hook.cpp").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "const bool can_chain = znn::hook::inlineBackendSupportsChaining();",
+            hook_cpp,
+        )
+        self.assertIn("if (!can_chain || it->second.unhooking_count > 0 ||", hook_cpp)
+
+        max_settings = znn.optimize.profile_settings(znn.optimize.PROFILE_MAX)
+        self.assertFalse(max_settings.eh_frame_hdr)
+        loader_ldflags = znn.optimize.loader_linker_flags(
+            max_settings, "release", legacy=False
+        )
+        self.assertNotIn("--no-eh-frame-hdr", loader_ldflags)
+        rust_ldflags = znn.optimize.rust_flags(max_settings, "release", legacy=False)
+        self.assertIn("-C link-arg=-Wl,--no-eh-frame-hdr", rust_ldflags)
+
+    def test_sepolicy_allows_memfd_dual_mapping_without_execmem_or_open(self):
+        sepolicy = (ROOT / "module" / "src" / "sepolicy.rule").read_text(
+            encoding="utf-8"
+        )
+        for line in sepolicy.splitlines():
+            self.assertNotIn(";", line)
+        rules = [
+            line.strip()
+            for line in sepolicy.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        for rule in rules:
+            self.assertNotIn("execmem", rule)
+            self.assertNotRegex(rule, r"\bopen\b")
+        self.assertIn(
+            "allow domain tmpfs file { getattr map read write execute }", rules
+        )
+        self.assertIn(
+            "allow domain domain memfd_file { getattr map read write execute }",
+            rules,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

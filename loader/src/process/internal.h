@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <sched.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -37,7 +38,7 @@
 
 namespace znn::process::detail {
 
-constexpr int kEpochSyncMaxAttempts = 32;
+constexpr int kEpochSyncOptimisticAttempts = 6;
 
 #if defined(__aarch64__)
 #ifndef PROT_BTI
@@ -95,7 +96,10 @@ template <typename ProbeFn>
 inline bool syncMapsWithEpoch(std::unique_lock<std::mutex>& lk,
                               std::vector<MapEntry>* out_maps,
                               ProbeFn&& probe_fn) {
-  for (int attempt = 0; attempt < kEpochSyncMaxAttempts; ++attempt) {
+  for (int attempt = 0; attempt < kEpochSyncOptimisticAttempts; ++attempt) {
+    if (attempt >= 2) {
+      sched_yield();
+    }
     uint64_t snap_epoch = g_prot_epoch.load(std::memory_order_acquire);
     if ((snap_epoch & 1u) != 0) {
       lk.lock();
@@ -104,7 +108,7 @@ inline bool syncMapsWithEpoch(std::unique_lock<std::mutex>& lk,
       if ((snap_epoch & 1u) != 0) continue;
     }
     *out_maps = parseMaps("self");
-    if (!probe_fn(*out_maps)) {
+    if (out_maps->empty() || !probe_fn(*out_maps)) {
       if (g_prot_epoch.load(std::memory_order_acquire) != snap_epoch) {
         continue;
       }
@@ -122,7 +126,7 @@ inline bool syncMapsWithEpoch(std::unique_lock<std::mutex>& lk,
     return false;
   }
   *out_maps = parseMaps("self");
-  if (!probe_fn(*out_maps)) {
+  if (out_maps->empty() || !probe_fn(*out_maps)) {
     lk.unlock();
     return false;
   }

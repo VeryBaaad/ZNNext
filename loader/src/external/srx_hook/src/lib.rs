@@ -19,25 +19,30 @@
  * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
  */
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use srx_hook::{HookMode, SrxHookErrno};
 
 struct OriginalCapture {
-    original: AtomicPtr<c_void>,
-    caller_output: Mutex<usize>,
-    error_status: AtomicI32,
+    original: usize,
+    caller_output: usize,
+    error_status: i32,
 }
 
-const MAX_RETIRED_CAPTURES: usize = 4096;
+static NEXT_CAPTURE_TOKEN: AtomicUsize = AtomicUsize::new(1);
 
-fn capture_registry() -> &'static Mutex<HashMap<u64, usize>> {
-    static CAPTURES: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
+fn in_flight_captures() -> &'static Mutex<HashMap<usize, OriginalCapture>> {
+    static CAPTURES: OnceLock<Mutex<HashMap<usize, OriginalCapture>>> = OnceLock::new();
     CAPTURES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn active_stubs() -> &'static Mutex<HashSet<u64>> {
+    static ACTIVE: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
 fn pending_unhook_stubs() -> &'static Mutex<Vec<u64>> {
@@ -45,17 +50,74 @@ fn pending_unhook_stubs() -> &'static Mutex<Vec<u64>> {
     PENDING.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn retired_captures() -> &'static Mutex<Vec<usize>> {
-    static RETIRED: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
-    RETIRED.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn retired_capture_limit_reached() -> bool {
-    retired_captures()
+fn lock_in_flight() -> MutexGuard<'static, HashMap<usize, OriginalCapture>> {
+    in_flight_captures()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .len()
-        >= MAX_RETIRED_CAPTURES
+}
+
+struct InFlightCaptureGuard {
+    token: usize,
+}
+
+impl InFlightCaptureGuard {
+    fn insert(caller_output: usize) -> Self {
+        let mut guard = lock_in_flight();
+        let token = loop {
+            let candidate = NEXT_CAPTURE_TOKEN.fetch_add(1, Ordering::Relaxed);
+            if candidate != 0 && !guard.contains_key(&candidate) {
+                break candidate;
+            }
+        };
+        guard.insert(
+            token,
+            OriginalCapture {
+                original: 0,
+                caller_output,
+                error_status: SrxHookErrno::Ok.as_i32(),
+            },
+        );
+        Self { token }
+    }
+
+    fn token(&self) -> usize {
+        self.token
+    }
+
+    fn finish(&mut self) -> (*mut c_void, i32) {
+        let token = self.token;
+        self.token = 0;
+        if token == 0 {
+            return (ptr::null_mut(), SrxHookErrno::Ok.as_i32());
+        }
+        match lock_in_flight().remove(&token) {
+            Some(cap) => (cap.original as *mut c_void, cap.error_status),
+            None => (ptr::null_mut(), SrxHookErrno::Ok.as_i32()),
+        }
+    }
+}
+
+impl Drop for InFlightCaptureGuard {
+    fn drop(&mut self) {
+        if self.token != 0 {
+            lock_in_flight().remove(&self.token);
+            self.token = 0;
+        }
+    }
+}
+
+fn mark_stub_active(stub: u64) {
+    active_stubs()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(stub);
+}
+
+fn is_stub_active(stub: u64) -> bool {
+    active_stubs()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&stub)
 }
 
 fn enqueue_pending_unhook(stub: u64) {
@@ -72,6 +134,20 @@ fn remove_pending_unhook(stub: u64) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.retain(|&entry| entry != stub);
+}
+
+fn finalize_stub(stub: u64) {
+    remove_pending_unhook(stub);
+    active_stubs()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&stub);
+}
+
+fn defer_stub_unhook(stub: u64) {
+    if is_stub_active(stub) {
+        enqueue_pending_unhook(stub);
+    }
 }
 
 fn is_permanent_unhook_error(status: SrxHookErrno) -> bool {
@@ -98,12 +174,8 @@ fn drain_pending_unhooks() {
     let mut still_pending = Vec::new();
     for stub in stubs {
         let status = srx_hook::unhook(stub);
-        if status == SrxHookErrno::Ok {
-            unsafe { reclaim_capture(stub) };
-        } else if status == SrxHookErrno::ForkContextUnavailable {
-            unsafe { retire_capture(stub) };
-        } else if is_permanent_unhook_error(status) {
-            unsafe { reclaim_capture(stub) };
+        if status == SrxHookErrno::Ok || is_permanent_unhook_error(status) {
+            finalize_stub(stub);
         } else {
             still_pending.push(stub);
         }
@@ -117,67 +189,6 @@ fn drain_pending_unhooks() {
                 guard.push(stub);
             }
         }
-    }
-}
-
-fn lock_captures() -> MutexGuard<'static, HashMap<u64, usize>> {
-    capture_registry()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn insert_capture(stub: u64, capture: *mut OriginalCapture) {
-    lock_captures().insert(stub, capture as usize);
-}
-
-fn detach_capture_output(capture: &OriginalCapture) {
-    let mut guard = capture
-        .caller_output
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *guard = 0;
-}
-
-fn capture_for(stub: u64) -> Option<*mut OriginalCapture> {
-    lock_captures()
-        .get(&stub)
-        .copied()
-        .map(|value| value as *mut OriginalCapture)
-}
-
-unsafe fn reclaim_capture(stub: u64) {
-    remove_pending_unhook(stub);
-    if let Some(value) = lock_captures().remove(&stub) {
-        let ptr = value as *mut OriginalCapture;
-        let cap = unsafe { &*ptr };
-        detach_capture_output(cap);
-        drop(unsafe { Box::from_raw(ptr) });
-    }
-}
-
-unsafe fn retire_capture(stub: u64) {
-    remove_pending_unhook(stub);
-    if let Some(value) = lock_captures().remove(&stub) {
-        let ptr = value as *mut OriginalCapture;
-        let cap = unsafe { &*ptr };
-        detach_capture_output(cap);
-        let mut retired = retired_captures()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        retired.push(value);
-    }
-}
-
-unsafe fn defer_capture_reclaim(stub: u64) {
-    let exists = if let Some(ptr) = capture_for(stub) {
-        let cap = unsafe { &*ptr };
-        detach_capture_output(cap);
-        true
-    } else {
-        false
-    };
-    if exists {
-        enqueue_pending_unhook(stub);
     }
 }
 
@@ -207,31 +218,32 @@ unsafe extern "C" fn capture_original(
     prev_func: *mut c_void,
     arg: *mut c_void,
 ) {
-    if arg.is_null() {
+    let token = arg as usize;
+    if token == 0 {
         return;
     }
-    let capture = unsafe { &*(arg as *const OriginalCapture) };
     if status_code == SrxHookErrno::OrigAddr.as_i32() || status_code == SrxHookErrno::Ok.as_i32() {
         if !prev_func.is_null() {
-            let _ = capture.original.compare_exchange(
-                ptr::null_mut(),
-                prev_func,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            let output_guard = capture
-                .caller_output
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let output = *output_guard as *mut *mut c_void;
+            let output = {
+                let mut guard = lock_in_flight();
+                let Some(capture) = guard.get_mut(&token) else {
+                    return;
+                };
+                if capture.original == 0 {
+                    capture.original = prev_func as usize;
+                }
+                capture.caller_output as *mut *mut c_void
+            };
             unsafe { store_original_release(output, prev_func) };
         }
         return;
     }
-    let _ =
-        capture
-            .error_status
-            .compare_exchange(0, status_code, Ordering::AcqRel, Ordering::Acquire);
+    let mut guard = lock_in_flight();
+    if let Some(capture) = guard.get_mut(&token)
+        && capture.error_status == 0
+    {
+        capture.error_status = status_code;
+    }
 }
 
 unsafe fn c_string_to_str<'a>(value: *const c_char) -> Option<&'a str> {
@@ -274,9 +286,6 @@ pub unsafe extern "C" fn srx_hook_ffi_hook(
     if replacement.is_null() {
         return SrxHookErrno::InvalidArg.as_i32();
     }
-    if retired_capture_limit_reached() {
-        return SrxHookErrno::ForkContextUnavailable.as_i32();
-    }
 
     let init_status = srx_hook::init(HookMode::Manual, false);
     if init_status != SrxHookErrno::Ok {
@@ -285,51 +294,34 @@ pub unsafe extern "C" fn srx_hook_ffi_hook(
     drain_pending_unhooks();
 
     let prior_original = unsafe { load_original_acquire(original) };
-    let capture = Box::into_raw(Box::new(OriginalCapture {
-        original: AtomicPtr::new(ptr::null_mut()),
-        caller_output: Mutex::new(original as usize),
-        error_status: AtomicI32::new(SrxHookErrno::Ok.as_i32()),
-    }));
+    let mut capture_guard = InFlightCaptureGuard::insert(original as usize);
     let stub = srx_hook::hook_single(
         caller_path,
         None,
         symbol,
         replacement,
         Some(capture_original),
-        capture.cast(),
+        capture_guard.token() as *mut c_void,
     );
     let Some(stub) = stub else {
-        drop(unsafe { Box::from_raw(capture) });
         return SrxHookErrno::InvalidArg.as_i32();
     };
-    insert_capture(stub, capture);
+    mark_stub_active(stub);
 
     let (refresh_status, _errors) = srx_hook::refresh();
-    let (resolved, error_status) = match capture_for(stub) {
-        Some(value) => {
-            let cap = unsafe { &*value };
-            detach_capture_output(cap);
-            (
-                cap.original.load(Ordering::Acquire),
-                cap.error_status.load(Ordering::Acquire),
-            )
-        }
-        None => (ptr::null_mut(), SrxHookErrno::Ok.as_i32()),
-    };
+    let (resolved, error_status) = capture_guard.finish();
 
     if refresh_status != SrxHookErrno::Ok {
         let unhook_status = srx_hook::unhook(stub);
         if unhook_status == SrxHookErrno::Ok {
-            unsafe { reclaim_capture(stub) };
+            finalize_stub(stub);
             unsafe { store_original_release(original, prior_original) };
             return refresh_status.as_i32();
         }
-        if unhook_status == SrxHookErrno::ForkContextUnavailable {
-            unsafe { retire_capture(stub) };
-        } else if is_permanent_unhook_error(unhook_status) {
-            unsafe { reclaim_capture(stub) };
+        if is_permanent_unhook_error(unhook_status) {
+            finalize_stub(stub);
         } else {
-            unsafe { defer_capture_reclaim(stub) };
+            defer_stub_unhook(stub);
         }
         if resolved.is_null() {
             unsafe { store_original_release(original, prior_original) };
@@ -339,14 +331,10 @@ pub unsafe extern "C" fn srx_hook_ffi_hook(
     if resolved.is_null() {
         let unhook_status = srx_hook::unhook(stub);
         let unhook_ok = unhook_status == SrxHookErrno::Ok;
-        if unhook_ok {
-            unsafe { reclaim_capture(stub) };
-        } else if unhook_status == SrxHookErrno::ForkContextUnavailable {
-            unsafe { retire_capture(stub) };
-        } else if is_permanent_unhook_error(unhook_status) {
-            unsafe { reclaim_capture(stub) };
+        if unhook_ok || is_permanent_unhook_error(unhook_status) {
+            finalize_stub(stub);
         } else {
-            unsafe { defer_capture_reclaim(stub) };
+            defer_stub_unhook(stub);
         }
         unsafe { store_original_release(original, prior_original) };
         let err = if error_status != SrxHookErrno::Ok.as_i32() {
@@ -368,17 +356,61 @@ pub unsafe extern "C" fn srx_hook_ffi_hook(
 pub extern "C" fn srx_hook_ffi_unhook(stub: u64) -> i32 {
     drain_pending_unhooks();
     let status = srx_hook::unhook(stub);
-    if status == SrxHookErrno::Ok {
-        unsafe { reclaim_capture(stub) };
-    } else if status == SrxHookErrno::ForkContextUnavailable {
-        unsafe { retire_capture(stub) };
-    } else if is_permanent_unhook_error(status) {
-        unsafe { reclaim_capture(stub) };
+    if status == SrxHookErrno::Ok || is_permanent_unhook_error(status) {
+        finalize_stub(stub);
     }
     status.as_i32()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn srx_hook_ffi_drop_capture(stub: u64) {
-    unsafe { defer_capture_reclaim(stub) };
+    defer_stub_unhook(stub);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_capture_reclaims_cleanly_beyond_legacy_retirement_cap() {
+        let mut orig_slot: *mut c_void = ptr::null_mut();
+        for index in 1..=5000usize {
+            let expected = (index << 4) as *mut c_void;
+            let token = {
+                let mut guard = InFlightCaptureGuard::insert((&raw mut orig_slot) as usize);
+                let token = guard.token();
+                unsafe {
+                    capture_original(
+                        index as u64,
+                        SrxHookErrno::OrigAddr.as_i32(),
+                        ptr::null(),
+                        ptr::null(),
+                        ptr::null_mut(),
+                        expected,
+                        token as *mut c_void,
+                    );
+                }
+                let (resolved, err) = guard.finish();
+                assert_eq!(resolved, expected);
+                assert_eq!(err, SrxHookErrno::Ok.as_i32());
+                assert_eq!(orig_slot, expected);
+                token
+            };
+
+            // Late callback on an already-retired token must be a safe no-op.
+            unsafe {
+                capture_original(
+                    index as u64,
+                    SrxHookErrno::OrigAddr.as_i32(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null_mut(),
+                    0xdeadbeefusize as *mut c_void,
+                    token as *mut c_void,
+                );
+            }
+            assert_eq!(orig_slot, expected);
+        }
+        assert!(lock_in_flight().is_empty());
+    }
 }

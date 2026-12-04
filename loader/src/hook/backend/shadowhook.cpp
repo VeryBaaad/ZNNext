@@ -534,11 +534,15 @@ bool shadowhookHook(void* target, void* replacement, void** original) {
   }
 #endif
 
-  if (!process::makeCodePagesWritable(key, kPatchSpanBytes, orig_prot, true)) {
-    LOGE("shadowhook: SELinux W^X policy forbids patching %p", target);
-    return false;
+  {
+    process::CodePageWriteGuard probe_guard(key, kPatchSpanBytes, orig_prot,
+                                            true, true);
+    if (!probe_guard.writable()) {
+      LOGE("shadowhook: SELinux W^X policy forbids patching %p", target);
+      return false;
+    }
+    (void)probe_guard.finish(true);
   }
-  process::applyCodePageProtection(key, kPatchSpanBytes, orig_prot, true, true);
   (void)process::recordCodeEntryBti(key);
 
   void* const prior_orig =

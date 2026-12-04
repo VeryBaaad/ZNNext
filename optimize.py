@@ -255,8 +255,8 @@ def loader_linker_flags(settings, variant, legacy):
         return " ".join(flags)
     if settings.icf != "none":
         flags.append(f"-Wl,--icf={settings.icf}")
-    if not settings.eh_frame_hdr:
-        flags.append("-Wl,--no-eh-frame-hdr")
+    # Do not pass -Wl,--no-eh-frame-hdr to loader/plugins: C++ targets use
+    # -fexceptions and LLVM libunwind requires PT_GNU_EH_FRAME at runtime.
     if not settings.rosegment:
         flags.append("-Wl,--no-rosegment")
     flags.append("-Wl,-z,noseparate-code")

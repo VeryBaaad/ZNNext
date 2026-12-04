@@ -65,6 +65,10 @@ fn header_of<H: ElfFileHeader>(bytes: &[u8]) -> Option<ElfHeader> {
     })
 }
 
+pub fn header_of_bytes(bytes: &[u8]) -> Option<ElfHeader> {
+    parse_header(bytes)
+}
+
 pub fn header_of_file(path: &Path) -> Option<ElfHeader> {
     let file = File::open(path).ok()?;
     let mut buffer = [0u8; 64];
@@ -72,9 +76,8 @@ pub fn header_of_file(path: &Path) -> Option<ElfHeader> {
     parse_header(&buffer[..read])
 }
 
-pub fn min_load_align(path: &Path) -> Option<u64> {
-    let bytes = std::fs::read(path).ok()?;
-    let file = object::File::parse(&*bytes).ok()?;
+pub fn min_load_align_bytes(bytes: &[u8]) -> Option<u64> {
+    let file = object::File::parse(bytes).ok()?;
     let mut smallest: Option<u64> = None;
     for segment in file.segments() {
         let align = segment.align();

@@ -28,6 +28,7 @@ use std::path::Path;
 
 use nix::errno::Errno;
 use nix::unistd::{AccessFlags, access as nix_access, write as nix_write};
+use xattr::FileExt;
 
 pub const F_OK: i32 = AccessFlags::empty().bits();
 pub const R_OK: i32 = AccessFlags::R_OK.bits();
@@ -44,8 +45,9 @@ pub fn access(path: impl AsRef<Path>, mode: i32) -> bool {
     nix_access(path.as_ref(), AccessFlags::from_bits_truncate(mode)).is_ok()
 }
 
-pub fn lgetxattr(path: impl AsRef<Path>, name: &str) -> io::Result<Vec<u8>> {
-    xattr::get(path, name)?.ok_or_else(|| io::Error::from(Errno::ENODATA))
+pub fn fgetxattr(file: &File, name: &str) -> io::Result<Vec<u8>> {
+    file.get_xattr(name)?
+        .ok_or_else(|| io::Error::from(Errno::ENODATA))
 }
 
 /// Write a whole buffer to a descriptor that the caller keeps owning.

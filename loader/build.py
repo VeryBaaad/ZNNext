@@ -193,7 +193,6 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
         linker_flags = znn.variant_linker_flags(variant, legacy)
         if split_symbols:
             linker_flags = linker_flags.removesuffix(" -Wl,--strip-all")
-        eh_frame_hdr_on = True
     else:
         build_type, optimization = znn.optimize.cmake_optimization(
             settings, variant, legacy
@@ -205,9 +204,6 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
             znn.optimize.source_symbol_settings(settings) if split_symbols else settings
         )
         linker_flags = znn.optimize.loader_linker_flags(link_settings, variant, legacy)
-        eh_frame_hdr_on = link_settings.eh_frame_hdr
-    if "-Wl,--no-eh-frame-hdr" in linker_flags:
-        eh_frame_hdr_on = False
     if split_symbols:
         linker_flags += " -Wl,--build-id=sha1"
     base_flags = [
@@ -239,7 +235,6 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
         f"-DANDROID_NDK={build_ndk}",
         f"-DCMAKE_BUILD_TYPE={build_type}",
         f"-DLSPLT_STANDALONE={'OFF' if legacy else 'ON'}",
-        f"-DZNN_EH_FRAME_HDR={'ON' if eh_frame_hdr_on else 'OFF'}",
         f"-DCMAKE_C_FLAGS={' '.join(cflags)}",
         f"-DCMAKE_CXX_FLAGS={' '.join(cxxflags)}",
         f"-DCMAKE_C_FLAGS_{build_type.upper()}={optimization}",

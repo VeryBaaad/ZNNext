@@ -31,30 +31,119 @@
 namespace znn::process {
 namespace {
 
-void releaseRangeWriters(uintptr_t begin, size_t len) {
+void releaseRangeWritersOnSyncFailure(uintptr_t code_addr, uintptr_t begin,
+                                      size_t len, int orig_prot,
+                                      bool is_unhook) {
   const uintptr_t ps = detail::validPageSize();
   if (ps == 0) return;
+#if defined(__aarch64__)
+  const uintptr_t entry_page = code_addr & ~(ps - 1);
+#else
+  (void)code_addr;
+  (void)orig_prot;
+  (void)is_unhook;
+#endif
   std::lock_guard<std::mutex> lk(detail::g_bti_mutex);
+#if defined(__aarch64__)
+  bool entry_clears_bti = false;
+  if (is_unhook) {
+    const auto entry_it = detail::g_bti_pages.find(entry_page);
+    if (entry_it != detail::g_bti_pages.end()) {
+      const detail::CodePageState& est = entry_it->second;
+      const bool can_read =
+          (code_addr & 3u) == 0 &&
+          ((est.has_base_prot && (est.base_prot & PROT_READ) != 0) ||
+           (orig_prot & PROT_READ) != 0);
+      uint32_t cur_w0 = 0;
+      detail::EntryBtiKind cur_kind = detail::EntryBtiKind::kNone;
+      if (can_read) {
+        memcpy(&cur_w0, reinterpret_cast<const void*>(code_addr),
+               sizeof(cur_w0));
+        cur_kind = detail::classifyArm64BtiLandingPad(cur_w0);
+      }
+      const auto kind_it = est.orig_entry_kinds.find(code_addr);
+      const auto word_it = est.orig_entry_words.find(code_addr);
+      const bool have_kind = (kind_it != est.orig_entry_kinds.end());
+      const bool have_word = (word_it != est.orig_entry_words.end());
+      const detail::EntryBtiKind orig_kind =
+          have_kind ? kind_it->second : detail::EntryBtiKind::kBtiJC;
+      const bool compat_bti =
+          can_read && detail::satisfiesEntryBtiKind(orig_kind, cur_kind);
+      const bool restored_word =
+          can_read && have_word && (cur_w0 == word_it->second);
+      if (have_kind) {
+        entry_clears_bti = !can_read || compat_bti ||
+                           (orig_kind == detail::EntryBtiKind::kNone &&
+                            (!have_word || restored_word));
+      } else {
+        entry_clears_bti = !can_read || !have_word || restored_word ||
+                           cur_kind != detail::EntryBtiKind::kNone;
+      }
+    } else {
+      entry_clears_bti = true;
+    }
+  }
+#endif
   for (uintptr_t page = begin; page < begin + len; page += ps) {
     auto it = detail::g_bti_pages.find(page);
     if (it == detail::g_bti_pages.end()) continue;
-    if (it->second.active_writers > 0) --it->second.active_writers;
-    if (it->second.active_writers != 0) continue;
-    if (it->second.has_base_prot) {
-      int restore = it->second.base_prot;
+    detail::CodePageState& st = it->second;
+    if (st.active_writers > 0) --st.active_writers;
+#if defined(__aarch64__)
+    const int base_prot =
+        st.has_base_prot ? st.base_prot : (orig_prot & ~PROT_WRITE);
+    if ((orig_prot & PROT_BTI) != 0 && st.has_identity) {
+      st.had_bti = true;
+      st.bti_probed = true;
+    }
+    if (is_unhook && entry_clears_bti) {
+      st.non_bti_targets.erase(code_addr);
+      if (page == entry_page) {
+        st.orig_entry_kinds.erase(code_addr);
+        st.orig_entry_words.erase(code_addr);
+      }
+    } else if (!is_unhook && (base_prot & PROT_EXEC) != 0) {
+      st.non_bti_targets.insert(code_addr);
+    }
+#endif
+    if (st.active_writers != 0) continue;
+    bool mprot_ok = true;
+    if (st.has_base_prot) {
+      int restore = st.base_prot;
 #if defined(__aarch64__)
       restore &= ~PROT_BTI;
+      const bool allow_bti = (restore & PROT_EXEC) != 0 &&
+                             (st.has_identity || ((orig_prot & PROT_BTI) != 0));
+      if (detail::cpuSupportsArm64Bti() && st.had_bti && allow_bti &&
+          st.non_bti_targets.empty()) {
+        restore |= PROT_BTI;
+      }
 #endif
-      detail::ProtEpochWriterGuard epoch_guard;
-      (void)mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps),
-                     restore);
-    }
-    it->second.has_base_prot = false;
-    it->second.base_prot = 0;
+      {
+        detail::ProtEpochWriterGuard epoch_guard;
+        mprot_ok = mprotect(reinterpret_cast<void*>(page),
+                            static_cast<size_t>(ps), restore) == 0;
+      }
 #if defined(__aarch64__)
-    if (it->second.non_bti_targets.empty() &&
-        it->second.orig_entry_kinds.empty() && !it->second.has_identity &&
-        !it->second.had_bti) {
+      if (!mprot_ok && (restore & PROT_BTI) != 0) {
+        detail::ProtEpochWriterGuard epoch_guard;
+        if (mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps),
+                     restore & ~PROT_BTI) == 0) {
+          mprot_ok = true;
+          st.had_bti = false;
+          st.bti_probed = true;
+        }
+      }
+#endif
+      if (mprot_ok) {
+        st.has_base_prot = false;
+        st.base_prot = 0;
+      }
+    }
+    if (!mprot_ok) continue;
+#if defined(__aarch64__)
+    if (st.non_bti_targets.empty() && st.orig_entry_kinds.empty() &&
+        !st.has_identity && !st.had_bti) {
       detail::g_bti_pages.erase(it);
     }
 #else
@@ -62,7 +151,7 @@ void releaseRangeWriters(uintptr_t begin, size_t len) {
 #endif
   }
 }
-}
+}  // namespace
 
 bool applyCodePageProtection(uintptr_t code_addr, size_t span, int orig_prot,
                              bool is_unhook, bool release_writer) {
@@ -116,7 +205,10 @@ bool applyCodePageProtection(uintptr_t code_addr, size_t span, int orig_prot,
         return true;
       });
   if (!synced) {
-    if (release_writer) releaseRangeWriters(begin, len);
+    if (release_writer) {
+      releaseRangeWritersOnSyncFailure(code_addr, begin, len, orig_prot,
+                                       is_unhook);
+    }
     return false;
   }
 

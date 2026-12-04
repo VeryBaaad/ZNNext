@@ -178,6 +178,19 @@ pub(crate) fn plt_hook_options_for(abi: &str) -> Vec<&'static str> {
     }
 }
 
+pub(crate) fn inline_fallback_candidates_for(abi: &str) -> Vec<&'static str> {
+    let mut candidates = Vec::new();
+    if matches!(abi, "arm64-v8a" | "armeabi-v7a") {
+        candidates.push("yukiihook");
+    }
+    for option in inline_hook_options_for(abi) {
+        if option != "disable" && !candidates.contains(&option) {
+            candidates.push(option);
+        }
+    }
+    candidates
+}
+
 pub fn inline_hook_options() -> Vec<&'static str> {
     inline_hook_options_for(runtime_abi())
 }
@@ -512,5 +525,26 @@ mod tests {
         config.set("hot-update", HOT_UPDATE_TRUE);
         assert_eq!(config.hot_update, HOT_UPDATE_TRUE);
         assert_eq!(config.report().hot_update.value, HOT_UPDATE_TRUE);
+    }
+
+    #[test]
+    fn arm_inline_fallback_prefers_memfd_capable_yukiihook() {
+        let arm64 = inline_fallback_candidates_for("arm64-v8a");
+        assert_eq!(arm64.first().copied(), Some("yukiihook"));
+        assert_eq!(
+            arm64.iter().copied().find(|&c| c != "yukiihook"),
+            Some("dobby")
+        );
+
+        let arm32 = inline_fallback_candidates_for("armeabi-v7a");
+        assert_eq!(arm32.first().copied(), Some("yukiihook"));
+        assert_eq!(
+            arm32.iter().copied().find(|&c| c != "yukiihook"),
+            Some("dobby")
+        );
+
+        let x64 = inline_fallback_candidates_for("x86_64");
+        assert_eq!(x64.first().copied(), Some("dobby"));
+        assert!(!x64.contains(&"disable"));
     }
 }

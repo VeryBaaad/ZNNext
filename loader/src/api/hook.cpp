@@ -405,6 +405,7 @@ __attribute__((noinline)) int inlineHook(void* target, void* addr,
     logTargetLocation(target, key, live_id, map_path, vma_start);
     if (!live_id.mapped) return ZN_FAILED;
 
+    const bool can_chain = znn::hook::inlineBackendSupportsChaining();
     uint32_t stale_active_count = 0;
     std::vector<const void*> stale_owners;
     {
@@ -422,8 +423,7 @@ __attribute__((noinline)) int inlineHook(void* target, void* addr,
         it->second = std::move(info);
         flushing_stale = true;
       } else if (it != reg.states.end()) {
-        if (it->second.active_count > 0 || it->second.installing_count > 0 ||
-            it->second.unhooking_count > 0 ||
+        if (!can_chain || it->second.unhooking_count > 0 ||
             !sameCodeIdentity(it->second.identity, live_id)) {
           return ZN_FAILED;
         }

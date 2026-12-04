@@ -77,7 +77,6 @@ pub(super) enum PluginSlot {
 pub(super) struct StagedPlugin {
     pub(super) slot: PluginSlot,
     pub(super) soname: String,
-    pub(super) content: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]

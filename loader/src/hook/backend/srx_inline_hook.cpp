@@ -290,14 +290,19 @@ bool srxinlinehookInit() {
       bool probe_exec = false;
       if (!process::findMemoryProtection(probe_addr, 16, &probe_prot,
                                          &probe_exec) ||
-          !probe_exec ||
-          !process::makeCodePagesWritable(probe_addr, 16, probe_prot, true)) {
+          !probe_exec) {
         LOGW("srx_inline_hook: linker RWX patching denied by SELinux");
         g_init_result = -1;
         return;
       }
-      (void)process::applyCodePageProtection(probe_addr, 16, probe_prot, true,
-                                             true);
+      process::CodePageWriteGuard probe_guard(probe_addr, 16, probe_prot, true,
+                                              true);
+      if (!probe_guard.writable()) {
+        LOGW("srx_inline_hook: linker RWX patching denied by SELinux");
+        g_init_result = -1;
+        return;
+      }
+      (void)probe_guard.finish(true);
     }
 
     {
@@ -403,11 +408,18 @@ bool srxinlinehookHook(void* target, void* replacement, void** original) {
     g_stubs.erase(existing);
   }
 
-  if (!process::makeCodePagesWritable(key, kMaxPatchBytes, orig_prot, true)) {
-    LOGE("srxinlinehook: SELinux W^X policy forbids RWX patching %p", target);
-    return false;
+  {
+    process::CodePageWriteGuard probe_guard(key, kMaxPatchBytes, orig_prot,
+                                            true, true);
+    if (!probe_guard.writable()) {
+      LOGE("srxinlinehook: SELinux W^X policy forbids RWX patching %p", target);
+      return false;
+    }
+    if (!probe_guard.finish(true)) {
+      LOGW("srxinlinehook: cannot restore protection at %p",
+           reinterpret_cast<void*>(key));
+    }
   }
-  restoreTargetProt(key, kMaxPatchBytes, orig_prot, true, true);
 
   (void)process::recordCodeEntryBti(key);
   uint8_t saved_prologue[kMaxPatchBytes]{};
@@ -495,34 +507,41 @@ bool srxinlinehookUnhook(void* target) {
   // Pre-probe RWX before calling srx_inline_hook_ffi_unhook: upstream unhook()
   // frees the trampoline slot BEFORE returning Err(Errno::Mprot), which would
   // cause a UAF SIGSEGV if mprotect(RWX) failed while the jump stayed live.
-  if (!process::makeCodePagesWritable(key, patch_len, entry.orig_prot, true)) {
-    const bool matches_patch = memcmp(reinterpret_cast<const void*>(key),
-                                      entry.patched_prologue, patch_len) == 0;
-    if (!matches_patch) {
+  {
+    process::CodePageWriteGuard probe_guard(key, patch_len, entry.orig_prot,
+                                            true, false);
+    if (!probe_guard.writable()) {
+      const bool matches_patch = memcmp(reinterpret_cast<const void*>(key),
+                                        entry.patched_prologue, patch_len) == 0;
+      if (!matches_patch) {
+        g_unhooking.erase(key);
+        LOGE(
+            "srxinlinehook: inlineUnhook %p refused under W^X: target prologue "
+            "modified externally",
+            target);
+        return false;
+      }
+      const bool restored =
+          process::writeCodeBytes(key, entry.saved_prologue, patch_len,
+                                  entry.orig_prot, /*is_unhook=*/true);
       g_unhooking.erase(key);
-      LOGE(
-          "srxinlinehook: inlineUnhook %p refused under W^X: target prologue "
-          "modified externally",
-          target);
+      if (restored) {
+        const int32_t forget_rc = srx_inline_hook_ffi_forget(entry.stub);
+        g_stubs.erase(key);
+        LOGW(
+            "srxinlinehook: inlineUnhook %p restored %zu bytes via "
+            "writeCodeBytes (forget=%d)",
+            target, patch_len, forget_rc);
+        return true;
+      }
+      LOGE("srxinlinehook: inlineUnhook %p failed under W^X", target);
       return false;
     }
-    const bool restored =
-        process::writeCodeBytes(key, entry.saved_prologue, patch_len,
-                                entry.orig_prot, /*is_unhook=*/true);
-    g_unhooking.erase(key);
-    if (restored) {
-      const int32_t forget_rc = srx_inline_hook_ffi_forget(entry.stub);
-      g_stubs.erase(key);
-      LOGW(
-          "srxinlinehook: inlineUnhook %p restored %zu bytes via "
-          "writeCodeBytes (forget=%d)",
-          target, patch_len, forget_rc);
-      return true;
+    if (!probe_guard.finish(false)) {
+      LOGW("srxinlinehook: cannot restore protection at %p",
+           reinterpret_cast<void*>(key));
     }
-    LOGE("srxinlinehook: inlineUnhook %p failed under W^X", target);
-    return false;
   }
-  restoreTargetProt(key, patch_len, entry.orig_prot, false, true);
 
   const int32_t status = srx_inline_hook_ffi_unhook(entry.stub);
   if (status == 0) {
