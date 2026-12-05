@@ -124,7 +124,6 @@ v[Major].[Minor].[Patch][.Revision]
 
 - [Magisk](https://github.com/topjohnwu/Magisk/): makes all these possible
 - [ZygiskNext](https://github.com/Dr-TSNG/ZygiskNext): original API reference
-- [KernelPatch](https://github.com/bmax121/KernelPatch): for kernel patch module
 - [libcxx](https://github.com/LSPosed/prefab-libcxx): libc++ statically linker
 
 <details>

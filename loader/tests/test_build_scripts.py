@@ -411,7 +411,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         self.assertIn('[ -L "$plugin_src" ]', customize)
         self.assertIn("reject_stage_symlinks", customize)
         self.assertIn("verify_sha256", customize)
-        self.assertIn("zip_has_file 'znn.kpm'", customize)
+        self.assertNotIn("zip_has_file 'znn.kpm'", customize)
         self.assertIn('zip_has_file "$MACHIKADO"', customize)
         self.assertIn(': > "$MODPATH/skip_mount"', customize)
         self.assertIn("extract_znnd32", customize)
@@ -450,19 +450,6 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
 
         fmt_sh = (ROOT / "fmt.sh").read_text(encoding="utf-8")
         self.assertIn('[ ! -L "$file" ]', fmt_sh)
-
-    def test_module_copy_kpm_respects_no_kpm_with_stale_artifact(self):
-        mod_build = load_module("znn_module_build", ROOT / "module" / "build.py")
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            kpm_dir = base / "kpm"
-            kpm_dir.mkdir()
-            (kpm_dir / "znn.kpm").write_bytes(b"stale-kpm")
-            stage = base / "stage"
-            stage.mkdir()
-            with mock.patch.object(mod_build.znn, "kpm_output", return_value=kpm_dir):
-                mod_build.copy_kpm(stage, "debug", no_kpm=True)
-            self.assertFalse((stage / "znn.kpm").exists())
 
     def test_legacy_extract_libc_includes_new_archive_index_dir(self):
         legacy = load_module("znn_daemon_legacy_extract", ROOT / "daemon" / "legacy.py")
@@ -584,22 +571,6 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         ndk_mock.assert_not_called()
         build_mock.assert_called_once()
 
-    def test_kpm_build_no_kpm_cleans_stale_artifacts(self):
-        kpm_build = load_module("znn_kpm_build", ROOT / "kpm" / "build.py")
-        with tempfile.TemporaryDirectory() as td:
-            out_dir = Path(td) / "kpm" / "release"
-            out_dir.mkdir(parents=True)
-            out_kpm = out_dir / "znn.kpm"
-            out_obj = out_dir / "znn.o"
-            out_kpm.write_bytes(b"stale")
-            out_obj.write_bytes(b"stale-obj")
-            with mock.patch.object(kpm_build.znn, "kpm_output", return_value=out_dir):
-                rc = kpm_build.main(["release", "--no-kpm"])
-            self.assertEqual(rc, 0)
-            self.assertFalse(out_kpm.exists())
-            self.assertFalse(out_obj.exists())
-            self.assertFalse(out_dir.exists())
-
     def test_legacy_safe_extract_tar_rejects_traversal_and_recovers_partial_dir(self):
         legacy = load_module("znn_daemon_legacy_tar", ROOT / "daemon" / "legacy.py")
         with tempfile.TemporaryDirectory() as td:
@@ -694,7 +665,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         znn = load_module("znn_root_components_test", ROOT / "build.py")
         self.assertEqual(
             znn.selected_components(None),
-            ["loader", "daemon", "kpm", "webui"],
+            ["loader", "daemon", "webui"],
         )
         self.assertEqual(
             znn.selected_components("daemon, loader"),
@@ -729,7 +700,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
             mock.patch.object(znn, "verify_versions") as verify_mock,
         ):
             znn.build_artifacts("release", opts_loader, state)
-        verify_mock.assert_called_once_with(False)
+        verify_mock.assert_called_once_with()
         self.assertEqual(len(recorded), 1)
         self.assertTrue(recorded[0][1].endswith(str(Path("loader") / "build.py")))
         jobs_idx = recorded[0].index("--jobs") + 1
@@ -776,7 +747,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
             "stage-common",
             "stage-loader-${{ matrix.abi }}-${{ matrix.variant }}",
             "stage-daemon-${{ matrix.abi }}",
-            "--components kpm,webui",
+            "--components webui",
             "--components loader",
             "--components daemon",
             "zipRelease zipDebug --no-build --skip-webui",

@@ -90,7 +90,6 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, target_dir):
             )
         )
     environment["ZNN_VERSION"] = znn.reported_version(variant)
-    environment["KPM_VERSION"] = znn.KPM_VERSION
     environment["ZNN_ANDROID_ABI"] = abi
     mazoku_path = resolve_mazoku_path(environment)
     if mazoku_path is not None:

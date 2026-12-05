@@ -16,12 +16,10 @@ import optimize
 ROOT = Path(__file__).resolve().parent
 LOADER_DIR = ROOT / "loader"
 DAEMON_DIR = ROOT / "daemon"
-KPM_DIR = ROOT / "kpm"
 MODULE_DIR = ROOT / "module"
 WEBUI_DIR = ROOT / "webui"
 
 BUILD_SCRIPT = ROOT / "build.py"
-KPM_MANIFEST = KPM_DIR / "version.properties"
 DAEMON_MANIFEST = DAEMON_DIR / "Cargo.toml"
 DAEMON_LOCK = DAEMON_DIR / "Cargo.lock"
 DEVKEY_DIR = MODULE_DIR / "build" / "devkey"
@@ -32,8 +30,6 @@ MODULE_ID = "zygisknextsu"
 MODULE_NAME = "ZNNext"
 VER_NAME = "v2.22.4"
 UPDATE_URL = "https://raw.githubusercontent.com/VeryBaaad/ZNNext/refs/heads/update/update.json"
-KPM_ID = "znnext"
-KPM_VERSION = VER_NAME.removeprefix("v")
 
 MIN_KSU_VERSION = 10940
 MIN_KSUD_VERSION = 11425
@@ -86,7 +82,7 @@ RUST_TARGETS = {
     "mips64": "mips64el-linux-android",
 }
 VARIANTS = ("debug", "release")
-COMPONENTS = ("loader", "daemon", "kpm", "webui")
+COMPONENTS = ("loader", "daemon", "webui")
 
 DEFAULT_CFLAGS = [
     "-Wall",
@@ -188,14 +184,12 @@ def render_version_field(path, pattern, replacement):
 
 
 def sync_version(value):
-    global VER_NAME, KPM_VERSION
+    global VER_NAME
     version = normalize_version(value)
-    kpm = version.removeprefix("v")
     cargo = cargo_version(version)
 
     updates = [
         (BUILD_SCRIPT, r'(?m)^VER_NAME\s*=\s*"[^"]*"\s*$', f'VER_NAME = "{version}"'),
-        (KPM_MANIFEST, r"(?m)^\s*version\s*=.*$", f"version={kpm}"),
         (DAEMON_MANIFEST, r'(?m)^version\s*=\s*"[^"]*"\s*$', f'version = "{cargo}"'),
     ]
     if DAEMON_LOCK.is_file():
@@ -218,16 +212,7 @@ def sync_version(value):
             print(f"synced {path.relative_to(ROOT)}", flush=True)
 
     VER_NAME = version
-    KPM_VERSION = kpm
-    print(f"version: {version} (kpm {kpm}, cargo {cargo})", flush=True)
-
-
-def kpm_manifest_version():
-    for line in KPM_MANIFEST.read_text(encoding="utf-8").splitlines():
-        match = re.match(r"^\s*version\s*=\s*(.*)$", line)
-        if match:
-            return match.group(1).strip()
-    return ""
+    print(f"version: {version} (cargo {cargo})", flush=True)
 
 
 def daemon_manifest_version():
@@ -248,11 +233,9 @@ def daemon_lock_version():
     return match.group(1) if match else ""
 
 
-def verify_versions(check_kpm):
+def verify_versions():
     expected = cargo_version()
     problems = []
-    if check_kpm and kpm_manifest_version() != KPM_VERSION:
-        problems.append("kpm/version.properties")
     if daemon_manifest_version() != expected:
         problems.append("daemon/Cargo.toml")
     lock_version = daemon_lock_version()
@@ -296,10 +279,6 @@ def loader_output(variant):
 
 def daemon_output(variant):
     return DAEMON_DIR / "build" / "rust" / variant
-
-
-def kpm_output(variant):
-    return KPM_DIR / "build" / "kpm" / variant
 
 
 def zip_name(variant):
@@ -680,7 +659,7 @@ def ensure_ephemeral_devkey():
 
 def build_artifacts(variant, options, state):
     components = set(selected_components(options.components))
-    verify_versions("kpm" in components and not options.no_kpm)
+    verify_versions()
     env = state["env"]
     if (
         "daemon" in components
@@ -724,16 +703,6 @@ def build_artifacts(variant, options, state):
             daemon_cmd += ["--ndk-legacy", options.ndk_legacy]
         tasks.append(("daemon", lambda: run(daemon_cmd, env=env)))
 
-    if "kpm" in components:
-        kpm_cmd = script("kpm", variant)
-        if options.no_kpm:
-            kpm_cmd.append("--no-kpm")
-        if options.kpm_btf:
-            kpm_cmd.append("--btf")
-        if options.ndk:
-            kpm_cmd += ["--ndk", options.ndk]
-        tasks.append(("kpm", lambda: run(kpm_cmd, env=env)))
-
     build_webui = (
         "webui" in components
         and not options.skip_webui
@@ -750,8 +719,6 @@ def build_artifacts(variant, options, state):
 
 def package_variant(variant, options, state):
     command = script("module", "package", variant)
-    if options.no_kpm:
-        command.append("--no-kpm")
     if options.sevenzip:
         command += ["--sevenzip", options.sevenzip]
     run(command, env=state["env"], prefix="module")
@@ -804,7 +771,6 @@ def clean():
         LOADER_DIR / ".cxx",
         DAEMON_DIR / "build",
         DAEMON_DIR / "target",
-        KPM_DIR / "build",
         MODULE_DIR / "build",
         MODULE_DIR / "webroot",
         MODULE_DIR / "sign" / "target",
@@ -1037,8 +1003,6 @@ def parse_arguments(argv):
     parser.add_argument("--ndk", default=None)
     parser.add_argument("--ndk-legacy", default=None)
     parser.add_argument("--libcxx-aar", default=None)
-    parser.add_argument("--no-kpm", action="store_true")
-    parser.add_argument("--kpm-btf", action="store_true")
     parser.add_argument("--skip-webui", action="store_true")
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument(
@@ -1131,13 +1095,11 @@ def main(argv=None):
     builds_abi_native = needs_build and any(
         part in components for part in ("loader", "daemon")
     )
-    builds_kpm = needs_build and "kpm" in components and not options.no_kpm
     needs_symbol_ndk = options.split_debug_symbols and (
         builds_abi_native or needs_package
     )
     needs_modern_ndk = (
         (builds_abi_native and any(abi not in LEGACY_ANDROID_ABIS for abi in abis))
-        or builds_kpm
         or needs_symbol_ndk
     )
     needs_legacy_ndk = builds_abi_native and any(

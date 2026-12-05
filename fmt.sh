@@ -56,10 +56,6 @@ format_cpp_in \
 
 (cd "$ROOT_DIR/webui" && npx prettier --write "src/**/*.{vue,ts,js,css}")
 
-format_cpp_in \
-  "$ROOT_DIR/kpm" \
-  '^src/.*\.(cpp|h|hpp|c)$'
-
 if command -v shfmt >/dev/null 2>&1; then
   (
     cd "$ROOT_DIR"

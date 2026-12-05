@@ -122,7 +122,6 @@ v[Major].[Minor].[Patch][.Revision]
 
 - [Magisk](https://github.com/topjohnwu/Magisk/): 使一切成为可能
 - [ZygiskNext](https://github.com/Dr-TSNG/ZygiskNext): 原始 API 参考
-- [KernelPatch](https://github.com/bmax121/KernelPatch): Kernel Patch 模块
 - [libcxx](https://github.com/LSPosed/prefab-libcxx): libc++ 静态链接器
 
 <details>

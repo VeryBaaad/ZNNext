@@ -25,7 +25,6 @@ use crate::daemon::{Daemon, DoneExec};
 use crate::kernel_bpf::BpfTracker;
 use crate::kernel_connector::ConnectorTracker;
 use crate::kernel_fanotify::FanotifyTracker;
-use crate::kernel_kpm::KpmTracker;
 use crate::kernel_tracefs::TracefsTracker;
 use crate::log::{logi, logw};
 use crate::procfs;
@@ -81,7 +80,6 @@ pub struct KernelTracker {
     connector: Option<ConnectorTracker>,
     bpf: Option<BpfTracker>,
     fanotify: Option<FanotifyTracker>,
-    kpm: Option<KpmTracker>,
     bpf_pending: bool,
     fanotify_unavailable: bool,
 }
@@ -131,20 +129,7 @@ impl KernelTracker {
         } else {
             (None, false)
         };
-        let kpm = match KpmTracker::start() {
-            Ok(tracker) => Some(tracker),
-            Err(error) => {
-                logw!("kernel tracking: KernelPatch znn source unavailable: {error}");
-                None
-            }
-        };
-
-        if tracefs.is_none()
-            && connector.is_none()
-            && bpf.is_none()
-            && fanotify.is_none()
-            && kpm.is_none()
-        {
+        if tracefs.is_none() && connector.is_none() && bpf.is_none() && fanotify.is_none() {
             return None;
         }
         Some(Self {
@@ -152,7 +137,6 @@ impl KernelTracker {
             connector,
             bpf,
             fanotify,
-            kpm,
             bpf_pending,
             fanotify_unavailable,
         })
@@ -203,9 +187,6 @@ impl KernelTracker {
         if self.fanotify.is_some() {
             sources.push("fanotify exec events");
         }
-        if self.kpm.is_some() {
-            sources.push("KernelPatch znn exec records");
-        }
         if sources.is_empty() {
             return "no kernel event source".to_owned();
         }
@@ -217,7 +198,6 @@ impl KernelTracker {
             || self.connector.is_some()
             || self.bpf.is_some()
             || self.fanotify.is_some()
-            || self.kpm.is_some()
     }
 
     pub fn poll(&mut self, events: &mut Vec<KernelEvent>) -> bool {
@@ -238,14 +218,6 @@ impl KernelTracker {
 
         if let Some(fanotify) = &mut self.fanotify {
             fanotify.drain(events);
-        }
-        let mut kpm_failed = false;
-        if let Some(kpm) = &mut self.kpm {
-            kpm_failed = !kpm.drain(events);
-        }
-        if kpm_failed {
-            logw!("kernel tracking: KernelPatch znn source failed; dropping it");
-            self.kpm = None;
         }
         if let Some(bpf) = &mut self.bpf {
             bpf.drain(events);
@@ -272,7 +244,6 @@ impl KernelTracker {
         self.connector = None;
         self.bpf = None;
         self.fanotify = None;
-        self.kpm = None;
     }
 }
 
