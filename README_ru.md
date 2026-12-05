@@ -12,13 +12,13 @@
 [![License][license-badge]][license-url]
 [![License-DCLPL][license-dclpl-badge]][license-dclpl-url]
 
-[build-badge]: https://img.shields.io/github/actions/workflow/status/VeryBaaad/ZNNext/ci.yml?branch=master&event=push
-[build-url]: https://github.com/VeryBaaad/ZNNext/actions/workflows/ci.yml?query=branch%3Amaster+event%3Apush
-[version-badge]: https://img.shields.io/github/v/release/VeryBaaad/ZNNext
-[version-url]: https://github.com/VeryBaaad/ZNNext/releases/latest
-[download-badge]: https://img.shields.io/github/downloads/VeryBaaad/ZNNext/total
-[download-url]: https://github.com/VeryBaaad/ZNNext/releases/
-[license-badge]: https://img.shields.io/github/license/VeryBaaad/ZNNext
+[build-badge]: https://img.shields.io/github/actions/workflow/status/Rouyashiki/ZNNext/ci.yml?branch=master&event=push
+[build-url]: https://github.com/Rouyashiki/ZNNext/actions/workflows/ci.yml?query=branch%3Amaster+event%3Apush
+[version-badge]: https://img.shields.io/github/v/release/Rouyashiki/ZNNext
+[version-url]: https://github.com/Rouyashiki/ZNNext/releases/latest
+[download-badge]: https://img.shields.io/github/downloads/Rouyashiki/ZNNext/total
+[download-url]: https://github.com/Rouyashiki/ZNNext/releases/
+[license-badge]: https://img.shields.io/github/license/Rouyashiki/ZNNext
 [license-url]: LICENSE
 [license-dclpl-badge]: https://img.shields.io/badge/license-DCLPL--2.0-orange
 [license-dclpl-url]: LICENSE-DCLPL
@@ -83,8 +83,8 @@ python3 build.py zipRelease --abis riscv64
 
 | Канал | Источник |
 | --- | --- |
-| Ресурсы для разработчиков | [GitHub Releases](https://github.com/VeryBaaad/ZNNext/releases) |
-| CI | [GitHub Actions](https://github.com/VeryBaaad/ZNNext/actions/workflows/ci.yml?query=branch%3Amaster) |
+| Stable | [GitHub Releases](https://github.com/Rouyashiki/ZNNext/releases) |
+| CI | [GitHub Actions](https://github.com/Rouyashiki/ZNNext/actions/workflows/ci.yml?query=branch%3Amaster) |
 
 ПРИМЕЧАНИЕ: Отладочная версия доступна только в GitHub Actions.
 
@@ -96,9 +96,9 @@ python3 build.py zipRelease --abis riscv64
 
 **Если вы хотите помочь с переводом, убедитесь, что язык, на который вы переводите, является для вас **РОДНЫМ**.**
 
-- Проблемы на GitHub: [Issues](https://github.com/VeryBaaad/ZNNext/issues/)
-- Запросы на включение кода: [Pull Requests](https://github.com/VeryBaaad/ZNNext/pulls/)
-- Обсуждения на GitHub: [Discussions](https://github.com/VeryBaaad/ZNNext/discussions)
+- GitHub issues: [Issues](https://github.com/Rouyashiki/ZNNext/issues/)
+- Pull Requests: [Pull Requests](https://github.com/Rouyashiki/ZNNext/pulls/)
+- GitHub discussions: [Discussions](https://github.com/Rouyashiki/ZNNext/discussions)
 
 ---
 
