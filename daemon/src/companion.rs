@@ -86,10 +86,11 @@ impl Daemon {
             .then(|| self.module_dir.join("bin").join("znnd32"));
         match sys::process::fork() {
             Ok(Forked::Child) => {
-                drop(self.state.server.take());
-                if let Some(kernel) = self.kernel.as_mut() {
-                    kernel.close_fds_in_child();
-                }
+                sys::signal::clear_wake_fd();
+                sys::signal::reset_to_default(sys::signal::SIGCHLD);
+                sys::signal::reset_to_default(sys::signal::SIGHUP);
+                sys::signal::reset_to_default(sys::signal::SIGTERM);
+                self.drop_daemon_fds_in_child();
                 if let Some(znnd32) = helper32 {
                     let znnd32_file = match self.verified.open_verified_exec("bin/znnd32") {
                         Ok(file) => file,
@@ -477,6 +478,7 @@ fn run_helper(
     token: [u8; 16],
 ) -> ! {
     sys::process::set_process_name("znn-companion");
+    sys::signal::reset_to_default(sys::signal::SIGCHLD);
     sys::signal::reset_to_default(sys::signal::SIGHUP);
     sys::signal::reset_to_default(sys::signal::SIGTERM);
 

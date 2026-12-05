@@ -19,12 +19,16 @@
  * Copyright (C) 2026 Rouyashiki Developers
  */
 
+mod init_coord;
 mod late;
 
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::thread;
 use std::time::Duration;
+
+pub use init_coord::InitCoord;
+use init_coord::{InitDecision, InitProbe};
+pub(crate) use late::RECONCILE_STARTUP_MS;
 
 use crate::arch::Arch;
 use crate::config;
@@ -36,12 +40,14 @@ use crate::sys::ptrace;
 use crate::sys::signal;
 use crate::sys::wait::{self, Status};
 use crate::trace::{State, Tracee};
+use crate::zn;
 
 pub(super) const INTERRUPT_TIMEOUT_MS: u64 = 200;
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub exe: String,
+    pub seen_since_ms: u64,
     pub target_since_ms: u64,
 }
 
@@ -68,14 +74,18 @@ impl Daemon {
     pub fn select_mode(&mut self) {
         self.requested_mode = config::effective().mode;
         self.mode_reason = None;
+        self.init_coord = None;
         if self.requested_mode == config::MODE_PROC {
             logi!("tracking mode forced to proc (poll /proc); init is never traced");
+            self.stop_kernel_tracker();
             self.mode = Tracking::Proc;
             return;
         }
         if self.requested_mode == config::MODE_PTRACE {
             logi!("tracking mode forced to ptrace (trace init)");
-            self.mode = if self.seize_init() {
+            let seized = self.seize_init_retrying();
+            self.stop_kernel_tracker();
+            self.mode = if seized {
                 Tracking::Ptrace
             } else {
                 self.mode_reason = Some(ModeReason::PtraceUnavailable);
@@ -108,23 +118,30 @@ impl Daemon {
             return;
         }
 
-        if !monitor_present() {
-            if self.seize_init() {
-                self.stop_kernel_tracker();
-                self.mode = Tracking::Ptrace;
-                return;
-            }
-            self.mode_reason = Some(ModeReason::PtraceUnavailable);
-        }
-        if monitor_present() {
+        if foreign_loader_active() {
             self.mode_reason = Some(ModeReason::OtherLoaderActive);
             self.start_kernel_tracker();
-            logi!(
-                "another Zygisk-family loader is running; using late mode (never trace init, defer to it)"
-            );
+            logi!("another init-hooking loader is active; using late mode without tracing init");
             self.mode = Tracking::Late;
             return;
         }
+        if !boot_completed() {
+            self.begin_init_coordination(false);
+            return;
+        }
+        if self.seize_init_retrying() {
+            self.stop_kernel_tracker();
+            self.mode = Tracking::Ptrace;
+            return;
+        }
+        if init_holder().is_some() {
+            self.mode_reason = Some(ModeReason::OtherLoaderActive);
+            self.start_kernel_tracker();
+            logi!("init (pid 1) is traced by another loader; using late mode");
+            self.mode = Tracking::Late;
+            return;
+        }
+        self.mode_reason = Some(ModeReason::PtraceUnavailable);
         if self.start_kernel_tracker() {
             self.mode = Tracking::Kernel;
             return;
@@ -133,13 +150,109 @@ impl Daemon {
         self.mode = Tracking::Proc;
     }
 
+    fn begin_init_coordination(&mut self, for_forced_ptrace: bool) {
+        let now = procfs::now_ms();
+        self.init_coord = Some(InitCoord::new(now, for_forced_ptrace));
+        self.start_kernel_tracker();
+        self.mode = Tracking::Late;
+        self.mode_reason = Some(ModeReason::SwitchDeferred);
+        logi!(
+            "early boot: starting in late mode briefly before checking whether init (pid 1) is free"
+        );
+    }
+
+    pub fn advance_init_coord(&mut self) {
+        let now = procfs::now_ms();
+        let Some(mut coord) = self.init_coord.take() else {
+            return;
+        };
+        if !coord.is_due(now) {
+            self.init_coord = Some(coord);
+            return;
+        }
+
+        let decision = coord.step(InitProbe {
+            now_ms: now,
+            boot_completed: boot_completed(),
+            has_init_holder: foreign_loader_active(),
+        });
+
+        match decision {
+            InitDecision::Wait => {
+                self.init_coord = Some(coord);
+            }
+            InitDecision::SeizeInit => {
+                if self.seize_init_retrying() {
+                    self.ignored.clear();
+                    self.yielded.clear();
+                    self.reconcile_pre_ptrace_processes();
+                    self.stop_kernel_tracker();
+                    self.candidates.clear();
+                    self.mode = Tracking::Ptrace;
+                    self.mode_reason = None;
+                    self.state.dirty = true;
+                    logi!("init (pid 1) is free; upgraded from late mode to ptrace mode");
+                } else if foreign_loader_active() {
+                    self.finish_permanent_init_holder(coord.for_forced_ptrace());
+                } else if coord.for_forced_ptrace() {
+                    self.stop_kernel_tracker();
+                    self.mode = Tracking::Proc;
+                    self.mode_reason = Some(ModeReason::PtraceUnavailable);
+                    self.state.dirty = true;
+                } else if self.kernel.is_some() {
+                    self.mode = Tracking::Kernel;
+                    self.mode_reason = Some(ModeReason::PtraceUnavailable);
+                    self.state.dirty = true;
+                } else {
+                    self.mode = Tracking::Proc;
+                    self.mode_reason = Some(ModeReason::KernelUnavailable);
+                    self.state.dirty = true;
+                }
+            }
+            InitDecision::GiveUpPermanentHolder => {
+                self.finish_permanent_init_holder(coord.for_forced_ptrace());
+            }
+        }
+    }
+
+    fn finish_permanent_init_holder(&mut self, for_forced_ptrace: bool) {
+        if for_forced_ptrace {
+            self.stop_kernel_tracker();
+            self.mode = Tracking::Proc;
+            self.mode_reason = Some(ModeReason::PtraceUnavailable);
+            logw!("init (pid 1) is held by another tracer; falling back to proc mode");
+        } else {
+            self.mode = Tracking::Late;
+            self.mode_reason = Some(ModeReason::OtherLoaderActive);
+            logi!("init (pid 1) is held by another tracer; staying in late mode");
+        }
+        self.state.dirty = true;
+    }
+
     pub fn apply_requested_mode(&mut self) {
         let wanted = config::effective().mode;
+        if let Some(coord) = self.init_coord.as_mut() {
+            if wanted == self.requested_mode {
+                return;
+            }
+            if wanted == config::MODE_AUTO || wanted == config::MODE_PTRACE {
+                let forced = wanted == config::MODE_PTRACE;
+                coord.set_for_forced_ptrace(forced);
+                self.requested_mode = wanted;
+                self.mode_reason = Some(if !forced && init_holder().is_some() {
+                    ModeReason::OtherLoaderActive
+                } else {
+                    ModeReason::SwitchDeferred
+                });
+                self.state.dirty = true;
+                return;
+            }
+        }
         if wanted == self.requested_mode
             && reconcile_same_requested_mode(
                 self.mode,
                 &wanted,
-                monitor_present(),
+                foreign_loader_active(),
                 &mut self.mode_reason,
                 &mut self.state.dirty,
             )
@@ -149,6 +262,7 @@ impl Daemon {
         let prev_reason = self.mode_reason;
         self.requested_mode = wanted.clone();
         self.mode_reason = None;
+        self.init_coord = None;
         self.apply_requested_mode_inner(&wanted);
         if self.mode_reason != prev_reason {
             self.state.dirty = true;
@@ -175,7 +289,7 @@ impl Daemon {
         }
 
         if wanted == config::MODE_AUTO {
-            if monitor_present() {
+            if foreign_loader_active() {
                 if self.mode == Tracking::Ptrace && !self.hand_over_init() {
                     self.mode_reason = Some(ModeReason::SwitchDeferred);
                     logw!(
@@ -187,9 +301,7 @@ impl Daemon {
                     self.start_kernel_tracker();
                     self.mode = Tracking::Late;
                     self.state.dirty = true;
-                    logw!(
-                        "another Zygisk-family loader is running; tracking mode auto switched to late mode"
-                    );
+                    logw!("another tracer holds init; tracking mode auto switched to late mode");
                 }
                 self.mode_reason = Some(ModeReason::OtherLoaderActive);
                 return;
@@ -350,12 +462,14 @@ impl Daemon {
         }
     }
 
-    fn seize_init(&mut self) -> bool {
+    fn seize_init_retrying(&mut self) -> bool {
         logi!("tracing init (pid 1)");
-        if let Err(error) = ptrace::seize(1, ptrace::TRACING_OPTIONS) {
-            logw!(
-                "cannot seize init: {error} — another tracer holds pid 1; using proc mode (poll /proc) instead"
-            );
+        let mut result = ptrace::seize(1, ptrace::TRACING_OPTIONS);
+        if result.is_err() && init_holder().is_none() {
+            result = ptrace::seize(1, ptrace::TRACING_OPTIONS);
+        }
+        if let Err(error) = result {
+            logw!("cannot seize init: {error}");
             return false;
         }
         self.tracees
@@ -415,32 +529,18 @@ pub(crate) fn detach_traced_tid(tid: Pid) -> bool {
     }
 }
 
-pub(crate) fn monitor_present() -> bool {
-    init_holder().is_some() || zygisk_named_present()
+pub(crate) fn boot_completed() -> bool {
+    crate::sys::prop::system_property("sys.boot_completed").as_deref() == Some("1")
 }
 
-fn zygisk_named_present() -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let file_name = entry.file_name();
-        let name = file_name.to_string_lossy();
-        if !name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-            continue;
-        }
-        let Ok(mut file) = File::open(format!("/proc/{name}/comm")) else {
-            continue;
-        };
-        let mut comm = [0u8; 63];
-        let Ok(read) = file.read(&mut comm) else {
-            continue;
-        };
-        if comm[..read].windows(6).any(|window| window == b"zygisk") {
-            return true;
-        }
-    }
-    false
+fn foreign_loader_active() -> bool {
+    init_holder().is_some() || zn::zygisksu_active(boot_completed())
+}
+
+pub(crate) fn needs_early_kernel(requested_mode: &str) -> bool {
+    requested_mode == config::MODE_KERNEL
+        || requested_mode == config::MODE_LATE
+        || (requested_mode == config::MODE_AUTO && (!boot_completed() || foreign_loader_active()))
 }
 
 fn mode_matches_wanted(mode: Tracking, wanted: &str, foreign_monitor: bool) -> bool {

@@ -40,6 +40,9 @@ const NLMSG_HEADER_SIZE: usize = 16;
 const CN_MESSAGE_SIZE: usize = 20;
 const PROC_EVENT_HEADER_SIZE: usize = 16;
 
+const MAX_DRAIN_PACKETS: usize = 256;
+const MAX_ENOBUFS_RETRIES: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcEvent {
     Fork { parent: Pid, child: Pid },
@@ -85,17 +88,32 @@ impl Connector {
         Ok(())
     }
 
-    pub fn drain(&mut self, events: &mut Vec<ProcEvent>) -> io::Result<()> {
-        loop {
+    pub fn drain(&mut self, events: &mut Vec<ProcEvent>) -> io::Result<bool> {
+        let mut overflowed = false;
+        let mut packets = 0usize;
+        let mut enobufs = 0usize;
+        while packets < MAX_DRAIN_PACKETS {
             let mut buffer = &mut self.buffer[..];
             match self.socket.recv(&mut buffer, 0) {
-                Ok(0) => return Ok(()),
-                Ok(received) => self.decode(received, events)?,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Ok(0) => return Ok(overflowed),
+                Ok(received) => {
+                    packets += 1;
+                    enobufs = 0;
+                    self.decode(received, events)?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(overflowed),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => {
+                    overflowed = true;
+                    enobufs += 1;
+                    if enobufs >= MAX_ENOBUFS_RETRIES {
+                        return Ok(true);
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
+        Ok(overflowed)
     }
 
     fn decode(&self, length: usize, events: &mut Vec<ProcEvent>) -> io::Result<()> {

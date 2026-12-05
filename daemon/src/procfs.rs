@@ -89,25 +89,41 @@ enum Liveness {
     Unknown,
 }
 
-fn process_state(pid: Pid) -> Option<u8> {
-    let contents = fs::read(format!("/proc/{pid}/stat")).ok()?;
-    let close = contents.iter().rposition(|byte| *byte == b')')?;
-    contents[close + 1..]
+fn liveness(pid: Pid) -> Liveness {
+    if pid <= 0 {
+        return Liveness::Gone;
+    }
+    let mut file = match File::open(format!("/proc/{pid}/stat")) {
+        Ok(file) => file,
+        Err(error) => {
+            return match error.raw_os_error() {
+                Some(libc::ENOENT | libc::ESRCH) => Liveness::Gone,
+                _ => Liveness::Unknown,
+            };
+        }
+    };
+    let mut buffer = [0u8; 256];
+    let read = match file.read(&mut buffer) {
+        Ok(read) => read,
+        Err(error) => {
+            return match error.raw_os_error() {
+                Some(libc::ENOENT | libc::ESRCH) => Liveness::Gone,
+                _ => Liveness::Unknown,
+            };
+        }
+    };
+    let contents = &buffer[..read];
+    let Some(close) = contents.iter().rposition(|byte| *byte == b')') else {
+        return Liveness::Unknown;
+    };
+    match contents[close + 1..]
         .iter()
         .find(|byte| !byte.is_ascii_whitespace())
         .copied()
-}
-
-fn liveness(pid: Pid) -> Liveness {
-    if process_state(pid) == Some(b'Z') {
-        return Liveness::Gone;
-    }
-    match fs::read_link(format!("/proc/{pid}/exe")) {
-        Ok(_) => Liveness::Alive,
-        Err(error) => match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ESRCH) => Liveness::Gone,
-            _ => Liveness::Unknown,
-        },
+    {
+        Some(b'Z' | b'X' | b'x') => Liveness::Gone,
+        Some(_) => Liveness::Alive,
+        None => Liveness::Unknown,
     }
 }
 

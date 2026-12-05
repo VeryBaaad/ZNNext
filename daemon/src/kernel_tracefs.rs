@@ -32,7 +32,8 @@ use crate::sys::Pid;
 
 const TRACEFS_ROOTS: [&str; 2] = ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"];
 const INSTANCE: &str = "znn";
-const EVENTS: [&str; 2] = ["sched_process_exec", "sched_process_exit"];
+const EVENTS: [&str; 1] = ["sched_process_exec"];
+const DISABLE_EVENTS: [&str; 2] = ["sched_process_exec", "sched_process_exit"];
 const BUFFER_SIZE_KB: u32 = 64;
 const READ_BUFFER_SIZE: usize = 8192;
 const MAX_TAIL_SIZE: usize = 1 << 16;
@@ -43,6 +44,7 @@ pub struct TracefsTracker {
     tail: Vec<u8>,
     reported_error: bool,
     reported_loss: bool,
+    lost_pending: bool,
 }
 
 impl fmt::Debug for TracefsTracker {
@@ -75,6 +77,7 @@ impl TracefsTracker {
         }
 
         let events = instance.join("events").join("sched");
+        let _ = fs::write(events.join("sched_process_exit").join("enable"), "0");
         for event in EVENTS {
             if let Err(error) = fs::write(events.join(event).join("enable"), "1") {
                 disable(&instance);
@@ -82,6 +85,7 @@ impl TracefsTracker {
             }
         }
         let _ = fs::write(instance.join("buffer_size_kb"), BUFFER_SIZE_KB.to_string());
+        let _ = fs::write(instance.join("buffer_percent"), "0");
 
         let pipe = match fs::OpenOptions::new()
             .read(true)
@@ -95,7 +99,7 @@ impl TracefsTracker {
             }
         };
         logi!(
-            "kernel tracking: tracefs instance {} listening on sched exec/exit events",
+            "kernel tracking: tracefs instance {} listening on sched exec events",
             instance.display()
         );
         Ok(Self {
@@ -104,6 +108,7 @@ impl TracefsTracker {
             tail: Vec::new(),
             reported_error: false,
             reported_loss: false,
+            lost_pending: false,
         })
     }
 
@@ -113,6 +118,10 @@ impl TracefsTracker {
 
     pub fn descriptor(&self) -> RawFd {
         self.pipe.as_raw_fd()
+    }
+
+    pub fn take_lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost_pending)
     }
 
     pub fn drain(&mut self, events: &mut Vec<KernelEvent>) {
@@ -157,6 +166,7 @@ impl TracefsTracker {
             self.tail.clear();
         }
         if lost {
+            self.lost_pending = true;
             self.report_loss();
         }
     }
@@ -180,7 +190,7 @@ impl Drop for TracefsTracker {
 
 fn disable(instance: &Path) {
     let events = instance.join("events").join("sched");
-    for event in EVENTS {
+    for event in DISABLE_EVENTS {
         let _ = fs::write(events.join(event).join("enable"), "0");
     }
 }

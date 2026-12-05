@@ -24,6 +24,91 @@ use std::os::fd::{BorrowedFd, RawFd};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
+pub struct Poller {
+    fds: Vec<libc::pollfd>,
+}
+
+impl Default for Poller {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for Poller {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Poller")
+            .field("len", &self.fds.len())
+            .finish()
+    }
+}
+
+impl Poller {
+    pub fn new() -> Self {
+        Self {
+            fds: Vec::with_capacity(16),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.fds.clear();
+    }
+
+    pub fn add_readable(&mut self, fd: RawFd) {
+        self.add(fd, libc::POLLIN);
+    }
+
+    pub fn add_writable(&mut self, fd: RawFd) {
+        self.add(fd, libc::POLLOUT);
+    }
+
+    fn add(&mut self, fd: RawFd, events: libc::c_short) {
+        if fd < 0 {
+            return;
+        }
+        if let Some(entry) = self.fds.iter_mut().find(|entry| entry.fd == fd) {
+            entry.events |= events;
+            return;
+        }
+        self.fds.push(libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        });
+    }
+
+    pub fn wait(&mut self, timeout_ms: Option<u64>) -> io::Result<usize> {
+        let timeout: libc::c_int = match timeout_ms {
+            None => -1,
+            Some(ms) => ms.min(i32::MAX as u64) as libc::c_int,
+        };
+        let ptr = if self.fds.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            self.fds.as_mut_ptr()
+        };
+        // SAFETY: `ptr` is either null with `nfds == 0` or points to `self.fds.len()` valid entries.
+        let rc = unsafe { libc::poll(ptr, self.fds.len() as libc::nfds_t, timeout) };
+        if rc < 0 {
+            let error = io::Error::last_os_error();
+            for entry in &mut self.fds {
+                entry.revents = 0;
+            }
+            return Err(error);
+        }
+        Ok(rc as usize)
+    }
+
+    pub fn is_ready(&self, fd: RawFd) -> bool {
+        if fd < 0 {
+            return false;
+        }
+        self.fds
+            .iter()
+            .any(|entry| entry.fd == fd && entry.revents != 0)
+    }
+}
+
 pub fn poll_readable(descriptors: &[RawFd], timeout_ms: i32) -> io::Result<Vec<RawFd>> {
     let valid: Vec<RawFd> = descriptors.iter().copied().filter(|&fd| fd >= 0).collect();
     if valid.is_empty() {

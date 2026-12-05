@@ -50,7 +50,7 @@ impl Target {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleInfo {
     pub id: String,
     pub name: String,
@@ -61,7 +61,7 @@ pub struct ModuleInfo {
     pub failed: Vec<ModuleFailure>,
 }
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct ModuleFailure {
     pub name: String,
     pub reason: String,
@@ -307,17 +307,42 @@ pub fn libraries_for(
 }
 
 impl Daemon {
-    pub fn collect_targets(&mut self) {
-        self.modules = match crate::safe_boot::allowed_modules() {
+    pub fn collect_targets(&mut self) -> bool {
+        let next_modules = match crate::safe_boot::allowed_modules() {
             Ok(allowed) => collect(&self.modules, allowed.as_ref()),
             Err(error) => {
                 logw!("cannot read safe boot state: {error}; pausing ZNNext modules");
                 BTreeMap::new()
             }
         };
-        self.targets = flatten(&self.modules);
-        if let Some(tracker) = self.kernel.as_mut() {
-            tracker.sync_targets(&self.targets);
+        let next_targets = flatten(&next_modules);
+        let modules_changed = next_modules != self.modules;
+        let targets_changed = next_targets != self.targets;
+        self.modules = next_modules;
+        self.targets = next_targets;
+        if targets_changed {
+            self.ignored.clear();
+            if let Some(tracker) = self.kernel.as_mut() {
+                tracker.sync_targets(&self.targets);
+            }
+        }
+        if modules_changed {
+            self.state.dirty = true;
+        }
+        modules_changed || targets_changed
+    }
+
+    pub fn prune_dead_module_processes(&mut self) {
+        let mut changed = false;
+        for module in self.modules.values_mut() {
+            let before = module.processes.len();
+            module.processes.retain(|(pid, _)| procfs::is_alive(*pid));
+            if module.processes.len() != before {
+                changed = true;
+            }
+        }
+        if changed {
+            self.state.dirty = true;
         }
     }
 

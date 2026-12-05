@@ -24,6 +24,7 @@
 pub mod dlfcn;
 pub mod fanotify;
 pub mod fs;
+pub mod inotify;
 pub mod log;
 pub mod memfd;
 pub mod netlink;
@@ -35,5 +36,6 @@ pub mod ptrace;
 pub mod signal;
 pub mod socket;
 pub mod wait;
+pub mod wakeup;
 
 pub use process::Pid;

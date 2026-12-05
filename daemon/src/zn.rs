@@ -29,19 +29,31 @@ use std::time::{Duration, Instant};
 
 use crate::log::{loge, logi, logw};
 use crate::paths;
+use crate::procfs;
 use crate::targets;
 
 const ZN_MODULE_DIR: &str = "/data/adb/modules/zygisksu";
 
 const ZN_CLI: [&str; 3] = ["bin/zygiskd", "bin/zygiskd64", "bin/zygiskd32"];
+const PTRACE_MONITORS: [&str; 2] = ["bin/zygisk-ptrace64", "bin/zygisk-ptrace32"];
 
 const DAEMON_WAIT: Duration = Duration::from_secs(30);
-const RETRY_INTERVAL: Duration = Duration::from_millis(200);
-const SETTLE_AFTER_DAEMON: Duration = Duration::from_millis(500);
+const RETRY_INTERVAL: Duration = Duration::from_millis(25);
+const APPLY_RETRY_BACKOFF_MS: [u64; 5] = [50, 100, 150, 250, 500];
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn cli_path() -> Option<PathBuf> {
+pub fn should_manage_zn() -> bool {
     let root = Path::new(ZN_MODULE_DIR);
+    targets::is_enabled(root)
+        && cli_path_in(root).is_some()
+        && is_original_zygisk_next(&installed_identity_in(root))
+}
+
+pub fn cli_path() -> Option<PathBuf> {
+    cli_path_in(Path::new(ZN_MODULE_DIR))
+}
+
+fn cli_path_in(root: &Path) -> Option<PathBuf> {
     for relative in ZN_CLI {
         let candidate = root.join(relative);
         if candidate.is_file() {
@@ -49,6 +61,25 @@ pub fn cli_path() -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn has_ptrace_monitor(root: &Path) -> bool {
+    PTRACE_MONITORS
+        .iter()
+        .any(|relative| root.join(relative).is_file())
+}
+
+pub fn zygisksu_active(boot_completed: bool) -> bool {
+    is_zygisksu_enabled_in(Path::new(ZN_MODULE_DIR)) && (!boot_completed || daemon_present())
+}
+
+fn is_zygisksu_enabled_in(zn_root: &Path) -> bool {
+    if !zn_root.is_dir() || !targets::is_enabled(zn_root) {
+        return false;
+    }
+    has_ptrace_monitor(zn_root)
+        || cli_path_in(zn_root).is_some()
+        || !installed_identity_in(zn_root).id.is_empty()
 }
 
 struct ZnIdentity {
@@ -60,7 +91,10 @@ struct ZnIdentity {
 }
 
 fn installed_identity() -> ZnIdentity {
-    let directory = Path::new(ZN_MODULE_DIR);
+    installed_identity_in(Path::new(ZN_MODULE_DIR))
+}
+
+fn installed_identity_in(directory: &Path) -> ZnIdentity {
     ZnIdentity {
         id: targets::read_prop(directory, "id"),
         name: targets::read_prop(directory, "name"),
@@ -70,13 +104,17 @@ fn installed_identity() -> ZnIdentity {
     }
 }
 
-fn is_original_zygisk_next(identity: &ZnIdentity) -> bool {
+fn is_closed_source_zygisk_next(identity: &ZnIdentity) -> bool {
     identity.id == "zygisksu"
         && identity.name == "Zygisk Next"
         && (identity.author.contains("5ec1cff")
             || identity.author.contains("Nullptr")
+            || identity.author.contains("Dr-TSNG")
             || identity.author.contains("LSPosed"))
-        && identity.update_json.contains("zygisk-next")
+}
+
+fn is_original_zygisk_next(identity: &ZnIdentity) -> bool {
+    is_closed_source_zygisk_next(identity) && identity.update_json.contains("zygisk-next")
 }
 
 fn identity_is_original() -> bool {
@@ -158,26 +196,33 @@ fn controller_operands(module: &DeclaredModule) -> Vec<&str> {
     operands
 }
 
-fn daemon_present() -> bool {
+pub(crate) fn daemon_present() -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         return false;
     };
+    let mut comm = [0u8; 32];
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Ok(pid) = name.to_string_lossy().parse::<u32>() else {
+        let bytes = name.as_encoded_bytes();
+        if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let Ok(pid_str) = std::str::from_utf8(bytes) else {
             continue;
         };
-        let exe = match fs::read_link(format!("/proc/{pid}/exe")) {
-            Ok(exe) => exe,
-            Err(_) => continue,
-        };
-        if exe.starts_with(ZN_MODULE_DIR) && exe.to_string_lossy().contains("/bin/zygiskd") {
+        if let Ok(exe) = fs::read_link(format!("/proc/{pid_str}/exe"))
+            && exe.starts_with(ZN_MODULE_DIR)
+            && exe.to_string_lossy().contains("/bin/zygiskd")
+        {
             return true;
         }
-        let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm")) else {
-            continue;
-        };
-        if matches!(comm.trim(), "zygiskd" | "zygiskd64" | "zygiskd32") {
+        if let Ok(mut file) = fs::File::open(format!("/proc/{pid_str}/comm"))
+            && let Ok(read) = file.read(&mut comm)
+            && matches!(
+                std::str::from_utf8(&comm[..read]).map(str::trim),
+                Ok("zygiskd" | "zygiskd64" | "zygiskd32")
+            )
+        {
             return true;
         }
     }
@@ -203,12 +248,22 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Option<Output> 
     });
 
     let deadline = Instant::now() + timeout;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let Ok(stdout) = stdout_rx.recv_timeout(remaining) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let Ok(stderr) = stderr_rx.recv_timeout(remaining) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                let stdout = stdout_rx.recv_timeout(remaining).unwrap_or_default();
-                let stderr = stderr_rx.recv_timeout(remaining).unwrap_or_default();
                 return Some(Output {
                     status,
                     stdout,
@@ -221,7 +276,7 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Option<Output> 
                     let _ = child.wait();
                     return None;
                 }
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(2));
             }
             Err(_) => {
                 let _ = child.kill();
@@ -256,38 +311,68 @@ fn run_action(cli: &Path, action: &str, module: &str) -> Result<(), String> {
     Err(format!("{}: {}", output.status, detail.trim()))
 }
 
+fn ready_to_apply(daemon_present: bool, foreign_init_holder: bool) -> bool {
+    daemon_present && !foreign_init_holder
+}
+
+fn init_held_by_foreign_tracer() -> bool {
+    procfs::foreign_tracer(1).is_some_and(|pid| !procfs::is_daemon_alive(pid))
+}
+
+fn apply_one(cli: &Path, action: &str, module: DeclaredModule) -> Option<DeclaredModule> {
+    let mut last_error = String::new();
+    for operand in controller_operands(&module) {
+        match run_action(cli, action, operand) {
+            Ok(()) => {
+                logi!("zn modules: {action} {}: ok", module.id);
+                return None;
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    logw!("zn modules: {action} {}: failed: {last_error}", module.id);
+    Some(module)
+}
+
+fn apply_remaining(cli: &Path, disable: bool, remaining: &mut Vec<DeclaredModule>) -> bool {
+    let action = if disable { "disable" } else { "enable" };
+    if remaining.len() <= 1 {
+        let mut failed = Vec::new();
+        for module in remaining.drain(..) {
+            if let Some(module) = apply_one(cli, action, module) {
+                failed.push(module);
+            }
+        }
+        *remaining = failed;
+        return remaining.is_empty();
+    }
+
+    let modules = std::mem::take(remaining);
+    let failed: Vec<DeclaredModule> = thread::scope(|scope| {
+        let handles: Vec<_> = modules
+            .into_iter()
+            .map(|module| scope.spawn(move || apply_one(cli, action, module)))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok().flatten())
+            .collect()
+    });
+    *remaining = failed;
+    remaining.is_empty()
+}
+
 fn apply(disable: bool) -> bool {
     let Some(cli) = cli_path() else {
         logi!("zn modules: Zygisk Next is not installed");
         return true;
     };
-    let modules = declared_modules();
+    let mut modules = declared_modules();
     if modules.is_empty() {
         logi!("zn modules: no module declares zn_modules.txt");
         return true;
     }
-
-    let action = if disable { "disable" } else { "enable" };
-    let mut all_ok = true;
-    for module in &modules {
-        let mut last_error = String::new();
-        let mut applied = false;
-        for operand in controller_operands(module) {
-            match run_action(&cli, action, operand) {
-                Ok(()) => {
-                    logi!("zn modules: {action} {}: ok", module.id);
-                    applied = true;
-                    break;
-                }
-                Err(error) => last_error = error,
-            }
-        }
-        if !applied {
-            logw!("zn modules: {action} {}: failed: {last_error}", module.id);
-        }
-        all_ok &= applied;
-    }
-    all_ok
+    apply_remaining(&cli, disable, &mut modules)
 }
 
 pub fn apply_now(disable: bool) -> bool {
@@ -331,13 +416,24 @@ pub fn wait_and_apply(disable: bool) -> bool {
 
     let deadline = Instant::now() + DAEMON_WAIT;
     while Instant::now() < deadline {
-        if daemon_present() {
+        if ready_to_apply(daemon_present(), init_held_by_foreign_tracer()) {
+            let mut remaining = declared_modules();
+            if remaining.is_empty() {
+                logi!("zn modules: no module declares zn_modules.txt");
+                return true;
+            }
+            if apply_remaining(&cli, disable, &mut remaining) {
+                return true;
+            }
             if !supports_znmod(&cli) {
                 return false;
             }
-            for _ in 0..3 {
-                thread::sleep(SETTLE_AFTER_DAEMON);
-                if apply(disable) {
+            for &delay_ms in &APPLY_RETRY_BACKOFF_MS {
+                thread::sleep(Duration::from_millis(delay_ms));
+                while Instant::now() < deadline && init_held_by_foreign_tracer() {
+                    thread::sleep(RETRY_INTERVAL);
+                }
+                if apply_remaining(&cli, disable, &mut remaining) {
                     return true;
                 }
             }
@@ -352,4 +448,57 @@ pub fn wait_and_apply(disable: bool) -> bool {
         DAEMON_WAIT.as_secs()
     );
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn detects_enabled_zygisksu_variants_and_original_identity() {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let zn_dir = std::env::temp_dir().join(format!(
+            "znn-zn-kind-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&zn_dir);
+        assert!(!is_zygisksu_enabled_in(&zn_dir));
+
+        fs::create_dir_all(zn_dir.join("bin")).unwrap();
+        fs::write(
+            zn_dir.join("module.prop"),
+            "id=zygisksu\nname=Zygisk Next\nauthor=LSPosed Developers\nupdateJson=https://lsposed.zip/zygisk-next/update.json\n",
+        )
+        .unwrap();
+        fs::write(zn_dir.join("bin/zygiskd"), b"").unwrap();
+        assert!(is_zygisksu_enabled_in(&zn_dir));
+        assert!(is_original_zygisk_next(&installed_identity_in(&zn_dir)));
+
+        fs::write(
+            zn_dir.join("module.prop"),
+            "id=zygisksu\nname=NeoZygisk\nauthor=JingMatrix\n",
+        )
+        .unwrap();
+        assert!(is_zygisksu_enabled_in(&zn_dir));
+        assert!(!is_original_zygisk_next(&installed_identity_in(&zn_dir)));
+
+        fs::write(zn_dir.join("bin/zygisk-ptrace64"), b"").unwrap();
+        assert!(is_zygisksu_enabled_in(&zn_dir));
+
+        fs::write(zn_dir.join("disable"), b"").unwrap();
+        assert!(!is_zygisksu_enabled_in(&zn_dir));
+
+        let _ = fs::remove_dir_all(&zn_dir);
+    }
+
+    #[test]
+    fn waits_until_zygiskd_is_running_and_init_is_released() {
+        assert!(!ready_to_apply(false, false));
+        assert!(!ready_to_apply(false, true));
+        assert!(!ready_to_apply(true, true));
+        assert!(ready_to_apply(true, false));
+    }
 }

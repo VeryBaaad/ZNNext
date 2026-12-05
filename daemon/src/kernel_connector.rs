@@ -31,6 +31,7 @@ pub struct ConnectorTracker {
     connector: Connector,
     pending: Vec<ProcEvent>,
     reported_error: bool,
+    lost_pending: bool,
 }
 
 impl fmt::Debug for ConnectorTracker {
@@ -45,6 +46,7 @@ impl ConnectorTracker {
             connector: Connector::open()?,
             pending: Vec::new(),
             reported_error: false,
+            lost_pending: false,
         })
     }
 
@@ -52,14 +54,22 @@ impl ConnectorTracker {
         self.connector.descriptor()
     }
 
+    pub fn take_lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost_pending)
+    }
+
     pub fn drain(&mut self, events: &mut Vec<KernelEvent>) {
         self.pending.clear();
-        if let Err(error) = self.connector.drain(&mut self.pending) {
-            if !self.reported_error {
-                self.reported_error = true;
-                logw!("kernel tracking: proc connector subscription failed: {error}");
+        match self.connector.drain(&mut self.pending) {
+            Ok(overflowed) => {
+                self.lost_pending |= overflowed;
             }
-            return;
+            Err(error) => {
+                if !self.reported_error {
+                    self.reported_error = true;
+                    logw!("kernel tracking: proc connector subscription failed: {error}");
+                }
+            }
         }
 
         for event in &self.pending {

@@ -19,7 +19,12 @@
  * Copyright (C) 2026 Rouyashiki Developers
  */
 
+use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use nix::sys::signal::{self, SaFlags, SigAction, SigHandler, SigSet, Signal};
+
+static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
 
 pub const SIGHUP: i32 = Signal::SIGHUP as i32;
 pub const SIGTERM: i32 = Signal::SIGTERM as i32;
@@ -40,13 +45,51 @@ pub(super) fn from_number(number: i32) -> Option<Signal> {
     Signal::try_from(number).ok()
 }
 
+pub(super) fn set_wake_fd(fd: RawFd) {
+    WAKE_FD.store(fd, Ordering::Release);
+}
+
+pub fn clear_wake_fd() {
+    WAKE_FD.store(-1, Ordering::Release);
+}
+
+pub(super) fn clear_wake_fd_if(fd: RawFd) {
+    let _ = WAKE_FD.compare_exchange(fd, -1, Ordering::AcqRel, Ordering::Acquire);
+}
+
+#[cfg(target_os = "android")]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    unsafe { libc::__errno() }
+}
+
+#[cfg(not(target_os = "android"))]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    unsafe { libc::__errno_location() }
+}
+
+pub fn wake() {
+    let fd = WAKE_FD.load(Ordering::Acquire);
+    if fd < 0 {
+        return;
+    }
+    let byte = 1u8;
+    // SAFETY: `errno_ptr()` and `write(2)` are async-signal-safe; saving and
+    // restoring `errno` preserves caller error state across signal delivery.
+    unsafe {
+        let slot = errno_ptr();
+        let saved = *slot;
+        let _ = libc::write(fd, (&byte as *const u8).cast(), 1);
+        *slot = saved;
+    }
+}
+
 pub fn set_handler(signal_number: i32, handler: extern "C" fn(i32)) {
     let Some(signal) = from_number(signal_number) else {
         return;
     };
     let action = SigAction::new(
         SigHandler::Handler(handler),
-        SaFlags::empty(),
+        SaFlags::SA_RESTART,
         SigSet::empty(),
     );
     // SAFETY: the handler is a plain `extern "C"` function that owns nothing,

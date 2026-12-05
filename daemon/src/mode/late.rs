@@ -19,11 +19,12 @@
  * Copyright (C) 2026 Rouyashiki Developers
  */
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
 use crate::arch::Arch;
-use crate::daemon::{Daemon, Tracking};
+use crate::daemon::{Daemon, DoneExec, Tracking};
 use crate::elf;
 use crate::log::{logi, logw};
 use crate::maps;
@@ -42,13 +43,47 @@ use super::{
 /// value: a process another tracer holds is held for its whole life.
 const HOLD_TIMEOUT_MS: u64 = 5000;
 const LATE_DEFER_MS: u64 = 10_000;
-const SWEEP_INTERVAL_MS: u64 = 2000;
+const PRE_EXEC_CANDIDATE_TTL_MS: u64 = 1_000;
+const PROC_SWEEP_INTERVAL_MS: u64 = 2_000;
+const IGNORED_MATURE_MS: u64 = 1_000;
+const IGNORED_REVERIFY_MS: u64 = 15_000;
+pub(crate) const RECONCILE_STARTUP_MS: u64 = 2_000;
+const RECONCILE_BPF_MS: u64 = 60_000;
+const RECONCILE_FALLBACK_MS: u64 = 30_000;
+const HANDOFF_RECHECK_MS: u64 = 150;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seizure {
     Seized,
     Retry,
     GiveUp,
+}
+
+fn pid_allocated_between(pid: Pid, previous: Pid, latest: Pid) -> bool {
+    if previous == latest {
+        return false;
+    }
+    if latest > previous {
+        pid > previous && pid <= latest
+    } else {
+        pid > previous || pid <= latest
+    }
+}
+
+fn ignored_has_immature(ignored: &HashMap<Pid, u64>, now: u64) -> bool {
+    ignored
+        .values()
+        .any(|&seen| seen != 0 && now.saturating_sub(seen) < IGNORED_MATURE_MS)
+}
+
+fn done_record_reused(recorded: Option<&DoneExec>, current_ticks: Option<u64>) -> bool {
+    match (
+        recorded.and_then(|record| record.start_ticks),
+        current_ticks,
+    ) {
+        (Some(recorded), Some(current)) => recorded != current,
+        _ => false,
+    }
 }
 
 struct StoppedTarget {
@@ -141,7 +176,8 @@ impl Daemon {
                 || !procfs::is_alive(pid)
                 || self.tracees.contains_key(&pid)
                 || self.done.contains(&pid)
-                || self.ignored.contains(&pid)
+                || self.ignored.contains_key(&pid)
+                || self.deferred.contains_key(&pid)
             {
                 self.recheck.remove(&pid);
                 continue;
@@ -151,7 +187,11 @@ impl Daemon {
                 continue;
             }
             self.recheck.remove(&pid);
-            self.observe_target(pid, &exe);
+            if self.mode == Tracking::Proc {
+                self.observe_target(pid, &exe);
+            } else {
+                self.observe_late_target(pid, &exe);
+            }
         }
     }
 
@@ -203,19 +243,43 @@ impl Daemon {
     }
 
     pub fn poll_processes(&mut self) {
+        if self.targets.is_empty() && self.candidates.is_empty() {
+            self.proc_scan_active = false;
+            return;
+        }
+        if !self.proc_scan_primed {
+            self.proc_scan_primed = true;
+            self.ignored.clear();
+            self.last_allocated_pid = None;
+            let stale: Vec<Pid> = self
+                .done
+                .iter()
+                .copied()
+                .filter(|pid| {
+                    done_record_reused(self.done_exec.get(pid), procfs::start_time_ticks(*pid))
+                })
+                .collect();
+            for pid in stale {
+                self.clear_done(pid);
+            }
+        }
         let now = procfs::now_ms();
         let last_pid = procfs::last_allocated_pid();
+        let reverify_ignored =
+            now.saturating_sub(self.last_ignored_reverify_ms) >= IGNORED_REVERIFY_MS;
         if last_pid.is_some()
             && last_pid == self.last_allocated_pid
             && self.candidates.is_empty()
-            && now.saturating_sub(self.last_proc_scan_ms) < SWEEP_INTERVAL_MS
+            && !reverify_ignored
+            && !ignored_has_immature(&self.ignored, now)
+            && now.saturating_sub(self.last_proc_scan_ms) < PROC_SWEEP_INTERVAL_MS
         {
             self.proc_scan_active = false;
             return;
         }
+        let previous_last = self.last_allocated_pid;
         self.last_allocated_pid = last_pid;
 
-        let mut active = false;
         let mut seen = std::collections::HashSet::new();
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return;
@@ -223,7 +287,15 @@ impl Daemon {
 
         for entry in entries.flatten() {
             let file_name = entry.file_name();
-            let Ok(pid) = file_name.to_string_lossy().parse::<Pid>() else {
+            let bytes = file_name.as_encoded_bytes();
+            if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+                continue;
+            }
+            let Ok(pid) = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|s| s.parse::<Pid>().ok())
+                .ok_or(())
+            else {
                 continue;
             };
             if pid <= 1 {
@@ -231,21 +303,51 @@ impl Daemon {
             }
             seen.insert(pid);
 
-            if self.tracees.contains_key(&pid) {
+            let fresh = previous_last
+                .zip(last_pid)
+                .is_some_and(|(previous, latest)| pid_allocated_between(pid, previous, latest));
+            if fresh {
+                self.ignored.remove(&pid);
+                if self.done.contains(&pid)
+                    && done_record_reused(self.done_exec.get(&pid), procfs::start_time_ticks(pid))
+                {
+                    self.clear_done(pid);
+                }
+            }
+
+            if self.tracees.contains_key(&pid)
+                || self.done.contains(&pid)
+                || self.deferred.contains_key(&pid)
+            {
                 continue;
+            }
+
+            if let Some(&seen_ms) = self.ignored.get(&pid) {
+                let mature = seen_ms == 0
+                    || (!reverify_ignored && now.saturating_sub(seen_ms) >= IGNORED_MATURE_MS);
+                if mature {
+                    continue;
+                }
             }
 
             let exe = procfs::read_exe_path(pid);
             if exe.is_empty() {
+                if let Some(seen_ms) = self.ignored.get_mut(&pid) {
+                    if *seen_ms != 0 && now.saturating_sub(*seen_ms) >= IGNORED_MATURE_MS {
+                        *seen_ms = 0;
+                    }
+                } else if procfs::start_time_ticks(pid)
+                    .is_some_and(|ticks| ticks < self.started_at_ticks)
+                {
+                    self.ignored.insert(pid, 0);
+                } else {
+                    self.ignored.insert(pid, now.max(1));
+                }
                 continue;
             }
             let is_target = crate::targets::matches(&self.targets, &exe);
-            active |= is_target;
 
-            if self.done.contains(&pid) {
-                continue;
-            }
-            if self.ignored.contains(&pid) {
+            if self.ignored.contains_key(&pid) {
                 if !is_target {
                     continue;
                 }
@@ -259,64 +361,84 @@ impl Daemon {
                             pid,
                             Candidate {
                                 exe: exe.clone(),
-                                target_since_ms: procfs::now_ms(),
+                                seen_since_ms: now,
+                                target_since_ms: now,
                             },
                         );
                         self.observe_target(pid, &exe);
                     } else if procfs::is_pre_exec_fork(&exe) {
-                        self.candidates.insert(
-                            pid,
-                            Candidate {
-                                exe,
-                                target_since_ms: 0,
-                            },
-                        );
+                        if procfs::start_time_ticks(pid)
+                            .is_some_and(|ticks| ticks < self.started_at_ticks)
+                        {
+                            self.ignored.insert(pid, 0);
+                        } else {
+                            self.candidates.insert(
+                                pid,
+                                Candidate {
+                                    exe,
+                                    seen_since_ms: now,
+                                    target_since_ms: 0,
+                                },
+                            );
+                        }
                     } else {
-                        self.ignored.insert(pid);
+                        let stamp = if procfs::start_time_ticks(pid)
+                            .is_some_and(|ticks| ticks < self.started_at_ticks)
+                        {
+                            0
+                        } else {
+                            now.max(1)
+                        };
+                        self.ignored.insert(pid, stamp);
                     }
                     continue;
                 }
                 Some(candidate) => {
                     if exe == candidate.exe {
                         if is_target {
-                            // Late mode has its own deadline for a target another
-                            // tracer holds, so the proc hold timeout does not apply.
-                            if self.mode != Tracking::Late
-                                && procfs::now_ms() - candidate.target_since_ms > HOLD_TIMEOUT_MS
-                            {
+                            if now.saturating_sub(candidate.target_since_ms) > HOLD_TIMEOUT_MS {
                                 self.abandon(pid, &exe);
                             } else {
                                 self.observe_target(pid, &exe);
                             }
+                        } else if now.saturating_sub(candidate.seen_since_ms)
+                            >= PRE_EXEC_CANDIDATE_TTL_MS
+                        {
+                            self.candidates.remove(&pid);
+                            self.ignored.insert(pid, now.max(1));
                         }
                         continue;
                     }
-                    let since = if is_target { procfs::now_ms() } else { 0 };
-                    if let Some(tracked) = self.candidates.get_mut(&pid) {
-                        tracked.exe = exe.clone();
-                        tracked.target_since_ms = since;
-                    }
                     if is_target {
+                        if let Some(tracked) = self.candidates.get_mut(&pid) {
+                            tracked.exe = exe.clone();
+                            tracked.seen_since_ms = now;
+                            tracked.target_since_ms = now;
+                        }
                         self.observe_target(pid, &exe);
+                    } else if procfs::is_pre_exec_fork(&exe) {
+                        if let Some(tracked) = self.candidates.get_mut(&pid) {
+                            tracked.exe = exe;
+                            tracked.seen_since_ms = now;
+                            tracked.target_since_ms = 0;
+                        }
                     } else {
                         self.candidates.remove(&pid);
-                        self.ignored.insert(pid);
+                        self.ignored.insert(pid, now.max(1));
                     }
                 }
             }
         }
 
         self.candidates.retain(|pid, _| seen.contains(pid));
-        self.ignored.retain(|pid| seen.contains(pid));
+        self.ignored.retain(|pid, _| seen.contains(pid));
         self.done.retain(|pid| seen.contains(pid));
         self.done_exec.retain(|pid, _| seen.contains(pid));
         self.yielded.retain(|pid| seen.contains(pid));
-        self.proc_scan_active = active;
+        self.proc_scan_active = !self.candidates.is_empty();
         self.last_proc_scan_ms = now;
-        self.ignored_rescans += 1;
-        if self.ignored_rescans >= 15000 {
-            self.ignored_rescans = 0;
-            self.ignored.clear();
+        if reverify_ignored {
+            self.last_ignored_reverify_ms = now;
         }
     }
 
@@ -367,6 +489,7 @@ impl Daemon {
             self.deferred
                 .entry(pid)
                 .or_insert(procfs::now_ms() + LATE_DEFER_MS);
+            self.candidates.remove(&pid);
             return;
         }
 
@@ -376,6 +499,7 @@ impl Daemon {
                     self.deferred
                         .entry(pid)
                         .or_insert(procfs::now_ms() + LATE_DEFER_MS);
+                    self.candidates.remove(&pid);
                 }
             }
             Seizure::Seized | Seizure::GiveUp => {
@@ -401,7 +525,7 @@ impl Daemon {
                 if !procfs::is_alive(pid)
                     || self.tracees.contains_key(&pid)
                     || self.done.contains(&pid)
-                    || self.ignored.contains(&pid)
+                    || self.ignored.contains_key(&pid)
                 {
                     continue;
                 }
@@ -437,39 +561,115 @@ impl Daemon {
         self.deferred.retain(|pid, _| procfs::is_alive(*pid));
     }
 
-    pub fn reconcile_targets(&mut self) {
-        let now = procfs::now_ms();
-        if now.saturating_sub(self.last_sweep_ms) < SWEEP_INTERVAL_MS {
+    pub fn reconcile_targets(&mut self, force: bool) {
+        let Some(kernel) = self.kernel.as_ref() else {
+            return;
+        };
+        if self.targets.is_empty() {
             return;
         }
-        self.last_sweep_ms = now;
+        let now = procfs::now_ms();
+        if !force && now < self.next_reconcile_ms {
+            return;
+        }
+        let interval = if kernel.uses_bpf() {
+            RECONCILE_BPF_MS
+        } else {
+            RECONCILE_FALLBACK_MS
+        };
+        self.next_reconcile_ms = now.saturating_add(interval);
+        if force {
+            self.ignored.clear();
+        }
 
         let Ok(entries) = fs::read_dir("/proc") else {
             return;
         };
         for entry in entries.flatten() {
             let file_name = entry.file_name();
-            let Ok(pid) = file_name.to_string_lossy().parse::<Pid>() else {
+            let bytes = file_name.as_encoded_bytes();
+            if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+                continue;
+            }
+            let Some(pid) = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|s| s.parse::<Pid>().ok())
+            else {
                 continue;
             };
             if pid <= 1
                 || self.tracees.contains_key(&pid)
                 || self.done.contains(&pid)
-                || self.ignored.contains(&pid)
+                || self.ignored.contains_key(&pid)
                 || self.deferred.contains_key(&pid)
                 || self.candidates.contains_key(&pid)
             {
                 continue;
             }
             let exe = procfs::read_exe_path(pid);
-            if exe.is_empty() || !crate::targets::matches(&self.targets, &exe) {
+            if exe.is_empty() {
+                self.ignored.insert(pid, 0);
                 continue;
             }
-            if procfs::start_time_ticks(pid).is_none_or(|ticks| ticks <= self.started_at_ticks) {
+            if !crate::targets::matches(&self.targets, &exe) {
+                if !procfs::is_pre_exec_fork(&exe)
+                    || procfs::start_time_ticks(pid)
+                        .is_some_and(|ticks| ticks < self.started_at_ticks)
+                {
+                    self.ignored.insert(pid, 0);
+                }
+                continue;
+            }
+            if procfs::start_time_ticks(pid).is_none_or(|ticks| ticks < self.started_at_ticks) {
+                self.ignored.insert(pid, 0);
                 continue;
             }
             logi!("{exe} (pid {pid}) is running without a tracking event; reconciling");
             self.observe_late_target(pid, &exe);
+        }
+    }
+
+    pub(super) fn reconcile_pre_ptrace_processes(&mut self) {
+        if self.targets.is_empty() {
+            return;
+        }
+        let now = procfs::now_ms();
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let bytes = file_name.as_encoded_bytes();
+            if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+                continue;
+            }
+            let Some(pid) = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|s| s.parse::<Pid>().ok())
+            else {
+                continue;
+            };
+            if pid <= 1
+                || self.tracees.contains_key(&pid)
+                || self.done.contains(&pid)
+                || self.deferred.contains_key(&pid)
+            {
+                continue;
+            }
+            let exe = procfs::read_exe_path(pid);
+            if exe.is_empty() {
+                continue;
+            }
+            if procfs::start_time_ticks(pid).is_none_or(|ticks| ticks < self.started_at_ticks) {
+                continue;
+            }
+            if crate::targets::matches(&self.targets, &exe) {
+                self.observe_late_target(pid, &exe);
+            } else if procfs::is_pre_exec_fork(&exe) {
+                self.recheck
+                    .entry(pid)
+                    .or_insert(now.saturating_add(HANDOFF_RECHECK_MS));
+            }
         }
     }
 
@@ -742,5 +942,60 @@ impl Daemon {
         );
         ptrace::cont(pid, stopped.resume_signal);
         Seizure::Seized
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_pids_allocated_between_two_samples() {
+        assert!(pid_allocated_between(105, 100, 110));
+        assert!(pid_allocated_between(110, 100, 110));
+        assert!(!pid_allocated_between(100, 100, 110));
+        assert!(!pid_allocated_between(111, 100, 110));
+        assert!(!pid_allocated_between(50, 100, 110));
+        assert!(!pid_allocated_between(105, 110, 110));
+    }
+
+    #[test]
+    fn detects_pids_allocated_across_a_wraparound() {
+        assert!(pid_allocated_between(32_700, 32_600, 20));
+        assert!(pid_allocated_between(10, 32_600, 20));
+        assert!(pid_allocated_between(20, 32_600, 20));
+        assert!(!pid_allocated_between(21, 32_600, 20));
+        assert!(!pid_allocated_between(32_600, 32_600, 20));
+        assert!(!pid_allocated_between(30_000, 32_600, 20));
+    }
+
+    fn done_exec(start_ticks: Option<u64>) -> DoneExec {
+        DoneExec {
+            exe: "/system/bin/app_process64".to_owned(),
+            recorded_ms: 1_000,
+            injected: true,
+            start_ticks,
+        }
+    }
+
+    #[test]
+    fn detects_a_reused_pid_by_start_time() {
+        let record = done_exec(Some(500));
+        assert!(!done_record_reused(Some(&record), Some(500)));
+        assert!(done_record_reused(Some(&record), Some(900)));
+        assert!(!done_record_reused(Some(&done_exec(None)), Some(900)));
+        assert!(!done_record_reused(Some(&record), None));
+        assert!(!done_record_reused(None, Some(900)));
+    }
+
+    #[test]
+    fn reports_only_immature_ignored_entries() {
+        let mut ignored = HashMap::new();
+        assert!(!ignored_has_immature(&ignored, 5_000));
+        ignored.insert(10, 0);
+        assert!(!ignored_has_immature(&ignored, 5_000));
+        ignored.insert(11, 4_500);
+        assert!(ignored_has_immature(&ignored, 5_000));
+        assert!(!ignored_has_immature(&ignored, 5_000 + IGNORED_MATURE_MS));
     }
 }

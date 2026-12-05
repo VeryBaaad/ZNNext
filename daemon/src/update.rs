@@ -23,6 +23,7 @@ pub(crate) mod check;
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::daemon::MODULE_ID;
 use crate::log::{logi, logw};
@@ -32,6 +33,43 @@ use crate::targets;
 
 const LOADER_FILE: &str = "libzn_loader.so";
 const DAEMON_FILE: &str = "bin/znnd";
+const MAX_SETTLE_ENTRIES: usize = 4096;
+
+pub fn recently_modified(dir: &Path, window: Duration) -> bool {
+    let now = SystemTime::now();
+    let mut pending = vec![dir.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(current) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > MAX_SETTLE_ENTRIES {
+                return false;
+            }
+            let path = entry.path();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata
+                .modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age < window)
+            {
+                return true;
+            }
+            if metadata.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    false
+}
 
 #[derive(Debug, Clone)]
 pub struct PendingUpdate {
@@ -112,5 +150,24 @@ pub fn log_status() {
             "hot update: {} exists but is incomplete; it is ignored",
             dir.display()
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn detects_recent_modifications_recursively() {
+        let dir = std::env::temp_dir().join(format!("znn-update-settle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!recently_modified(&dir, Duration::from_secs(60)));
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(dir.join("bin/znnd"), b"x").unwrap();
+        assert!(recently_modified(&dir, Duration::from_secs(60)));
+        assert!(!recently_modified(&dir, Duration::ZERO));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

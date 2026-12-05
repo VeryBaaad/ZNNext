@@ -135,6 +135,7 @@ pub struct StateWriter {
     pub server: Option<Server>,
     pub status_reason: String,
     last_prop_text: String,
+    base_prop_description: Option<String>,
 }
 
 impl Daemon {
@@ -228,6 +229,7 @@ impl Daemon {
     }
 
     pub fn serve_state(&mut self) {
+        self.prune_dead_module_processes();
         if let Some(mut server) = self.state.server.take() {
             if let Err(error) =
                 server.poll(|| serde_json::to_vec(&self.state_report()).map_err(Into::into))
@@ -262,8 +264,8 @@ impl Daemon {
         }
     }
 
-    fn prop_status_text(&self) -> String {
-        let base = self.base_prop_description();
+    fn prop_status_text(&mut self) -> String {
+        let base = self.cached_base_prop_description();
         let text = if !self.state.status_reason.is_empty() {
             format!("[❌ {}]", self.state.status_reason)
         } else {
@@ -283,6 +285,17 @@ impl Daemon {
         } else {
             format!("{text} {base}")
         }
+    }
+
+    fn cached_base_prop_description(&mut self) -> String {
+        if let Some(cached) = &self.state.base_prop_description {
+            return cached.clone();
+        }
+        let description = self.base_prop_description();
+        if !description.is_empty() {
+            self.state.base_prop_description = Some(description.clone());
+        }
+        description
     }
 
     fn base_prop_description(&self) -> String {

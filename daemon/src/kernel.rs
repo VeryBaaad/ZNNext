@@ -19,6 +19,7 @@
  * Copyright (C) 2026 Rouyashiki Developers
  */
 
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::daemon::{Daemon, DoneExec};
@@ -29,10 +30,9 @@ use crate::kernel_tracefs::TracefsTracker;
 use crate::log::{logi, logw};
 use crate::procfs;
 use crate::sys::Pid;
-use crate::sys::poll;
+use crate::sys::poll::Poller;
 use crate::targets::Target;
 
-pub const POLL_TIMEOUT_MS: i32 = 20;
 const RECHECK_TIMEOUT_MS: u64 = 150;
 const EXEC_DEDUP_WINDOW_MS: u64 = 500;
 
@@ -86,36 +86,20 @@ pub struct KernelTracker {
 
 impl KernelTracker {
     pub fn start(targets: &[Target]) -> Option<Self> {
-        let tracefs = match TracefsTracker::start() {
-            Ok(tracker) => {
-                logi!(
-                    "kernel tracking: tracefs source ready at {} (sched exec/exit events)",
-                    tracker.instance_path().display()
-                );
-                Some(tracker)
-            }
-            Err(error) => {
-                logw!("kernel tracking: tracefs source unavailable: {error}");
-                None
-            }
-        };
-        let connector = match ConnectorTracker::start() {
-            Ok(tracker) => {
-                logi!("kernel tracking: proc connector source ready (fork/exec/exit)");
-                Some(tracker)
-            }
-            Err(error) => {
-                logw!("kernel tracking: proc connector unavailable: {error}");
-                None
-            }
-        };
-        let booted =
-            crate::sys::prop::system_property("sys.boot_completed").as_deref() == Some("1");
-        let (bpf, bpf_pending) = if booted {
+        let booted = crate::mode::boot_completed();
+        let (bpf, bpf_pending) = if !cfg!(target_pointer_width = "64") {
+            (None, false)
+        } else if booted {
             (start_bpf(), false)
         } else {
             logi!("kernel tracking: eBPF source held back until boot completes");
             (None, true)
+        };
+        let tracefs = if bpf.is_none() { start_tracefs() } else { None };
+        let connector = if bpf.is_none() && tracefs.is_none() {
+            start_connector()
+        } else {
+            None
         };
         let has_path_targets = targets.iter().any(|target| !target.by_name);
         let (fanotify, fanotify_unavailable) = if has_path_targets {
@@ -158,23 +142,48 @@ impl KernelTracker {
         }
     }
 
-    pub fn upgrade(&mut self) {
+    pub fn bpf_pending(&self) -> bool {
+        self.bpf_pending
+    }
+
+    pub fn uses_bpf(&self) -> bool {
+        self.bpf.is_some()
+    }
+
+    pub fn upgrade(&mut self, events: &mut Vec<KernelEvent>) -> bool {
         if !self.bpf_pending {
-            return;
+            return false;
         }
-        if crate::sys::prop::system_property("sys.boot_completed").as_deref() != Some("1") {
-            return;
+        if !crate::mode::boot_completed() {
+            return false;
         }
-        if let Some(bpf) = start_bpf() {
-            self.bpf = Some(bpf);
-            self.bpf_pending = false;
+        self.bpf_pending = false;
+        let Some(bpf) = start_bpf() else {
+            return false;
+        };
+        self.bpf = Some(bpf);
+        let mut lost = false;
+        let mut released = false;
+        if let Some(mut tracefs) = self.tracefs.take() {
+            tracefs.drain(events);
+            lost |= tracefs.take_lost();
+            released = true;
         }
+        if let Some(mut connector) = self.connector.take() {
+            connector.drain(events);
+            lost |= connector.take_lost();
+            released = true;
+        }
+        if released {
+            logi!("kernel tracking: switched to eBPF exec source and released fallback source");
+        }
+        lost
     }
 
     pub fn description(&self) -> String {
         let mut sources = Vec::new();
         if self.tracefs.is_some() {
-            sources.push("tracefs sched exec/exit events");
+            sources.push("tracefs sched exec events");
         }
         if self.connector.is_some() {
             sources.push("proc connector fork/exec/exit events");
@@ -200,35 +209,46 @@ impl KernelTracker {
             || self.fanotify.is_some()
     }
 
-    pub fn poll(&mut self, events: &mut Vec<KernelEvent>) -> bool {
-        let mut descriptors = Vec::new();
+    pub fn register_poll(&self, poller: &mut Poller) {
         if let Some(tracefs) = &self.tracefs {
-            descriptors.push(tracefs.descriptor());
+            poller.add_readable(tracefs.descriptor());
         }
         if let Some(bpf) = &self.bpf {
-            descriptors.push(bpf.descriptor());
+            poller.add_readable(bpf.descriptor());
         }
         if let Some(connector) = &self.connector {
-            descriptors.push(connector.descriptor());
+            poller.add_readable(connector.descriptor());
         }
         if let Some(fanotify) = &self.fanotify {
-            descriptors.push(fanotify.descriptor());
+            poller.add_readable(fanotify.descriptor());
         }
-        let _ = poll::poll_readable(&descriptors, POLL_TIMEOUT_MS);
+    }
 
-        if let Some(fanotify) = &mut self.fanotify {
+    pub fn drain_ready(&mut self, poller: &Poller, events: &mut Vec<KernelEvent>) -> (bool, bool) {
+        let mut lost = false;
+        if let Some(fanotify) = &mut self.fanotify
+            && poller.is_ready(fanotify.descriptor())
+        {
             fanotify.drain(events);
         }
-        if let Some(bpf) = &mut self.bpf {
+        if let Some(bpf) = &mut self.bpf
+            && poller.is_ready(bpf.descriptor())
+        {
             bpf.drain(events);
         }
-        if let Some(connector) = &mut self.connector {
+        if let Some(connector) = &mut self.connector
+            && poller.is_ready(connector.descriptor())
+        {
             connector.drain(events);
+            lost |= connector.take_lost();
         }
-        if let Some(tracefs) = &mut self.tracefs {
+        if let Some(tracefs) = &mut self.tracefs
+            && poller.is_ready(tracefs.descriptor())
+        {
             tracefs.drain(events);
+            lost |= tracefs.take_lost();
         }
-        self.has_active_source() || self.bpf_pending
+        (self.has_active_source() || self.bpf_pending, lost)
     }
 
     pub fn close_fds_in_child(&mut self) {
@@ -244,6 +264,35 @@ impl KernelTracker {
         self.connector = None;
         self.bpf = None;
         self.fanotify = None;
+    }
+}
+
+fn start_tracefs() -> Option<TracefsTracker> {
+    match TracefsTracker::start() {
+        Ok(tracker) => {
+            logi!(
+                "kernel tracking: tracefs source ready at {} (sched exec events)",
+                tracker.instance_path().display()
+            );
+            Some(tracker)
+        }
+        Err(error) => {
+            logw!("kernel tracking: tracefs source unavailable: {error}");
+            None
+        }
+    }
+}
+
+fn start_connector() -> Option<ConnectorTracker> {
+    match ConnectorTracker::start() {
+        Ok(tracker) => {
+            logi!("kernel tracking: proc connector source ready (fork/exec/exit)");
+            Some(tracker)
+        }
+        Err(error) => {
+            logw!("kernel tracking: proc connector unavailable: {error}");
+            None
+        }
     }
 }
 
@@ -270,6 +319,8 @@ impl Daemon {
         };
         logi!("tracking mode kernel: {}", tracker.description());
         self.kernel = Some(tracker);
+        self.proc_scan_primed = false;
+        self.next_reconcile_ms = procfs::now_ms().saturating_add(crate::mode::RECONCILE_STARTUP_MS);
         true
     }
 
@@ -279,12 +330,11 @@ impl Daemon {
         }
     }
 
-    pub fn poll_kernel(&mut self) {
+    pub fn poll_kernel(&mut self, poller: &Poller) -> bool {
         let mut events = Vec::new();
-        let still_viable = self
-            .kernel
-            .as_mut()
-            .is_some_and(|tracker| tracker.poll(&mut events));
+        let (still_viable, lost) = self.kernel.as_mut().map_or((false, false), |tracker| {
+            tracker.drain_ready(poller, &mut events)
+        });
         if self.kernel.is_some() && !still_viable {
             logw!("kernel tracking: no active kernel event sources remain; falling back");
             self.kernel = None;
@@ -292,9 +342,17 @@ impl Daemon {
                 self.mode = crate::daemon::Tracking::Proc;
                 self.mode_reason = Some(crate::daemon::ModeReason::KernelUnavailable);
                 self.state.dirty = true;
+            } else if self.mode == crate::daemon::Tracking::Late && self.mode_reason.is_none() {
+                self.mode_reason = Some(crate::daemon::ModeReason::KernelUnavailable);
+                self.state.dirty = true;
             }
         }
-        for event in events {
+        self.dispatch_kernel_events(events);
+        lost
+    }
+
+    fn dispatch_kernel_events(&mut self, events: Vec<KernelEvent>) {
+        for event in dedup_exec_events(events) {
             self.consider_kernel_event(event);
         }
     }
@@ -340,10 +398,6 @@ impl Daemon {
             self.clear_done(pid);
         }
 
-        if self.ignored.contains(&pid) {
-            return;
-        }
-
         if event.pre_exec {
             if procfs::foreign_tracer(pid).is_none() {
                 self.defer_recheck(pid, event.filename.as_deref());
@@ -353,16 +407,13 @@ impl Daemon {
 
         let exe = procfs::read_exe_path(pid);
         if exe.is_empty() {
-            if procfs::process_gone(pid) {
-                self.ignored.insert(pid);
-            }
             return;
         }
         let exec_path = event.filename.as_deref().filter(|name| !name.is_empty());
         let is_target = crate::targets::matches(&self.targets, &exe)
             || exec_path.is_some_and(|name| crate::targets::matches(&self.targets, name));
         if !is_target {
-            self.ignored.insert(pid);
+            self.ignored.insert(pid, 0);
             return;
         }
 
@@ -385,7 +436,7 @@ impl Daemon {
         if let Some(path) = exec_path
             && !crate::targets::matches(&self.targets, path)
         {
-            self.ignored.insert(pid);
+            self.ignored.insert(pid, 0);
             return;
         }
         if self.recheck.contains_key(&pid) {
@@ -400,17 +451,35 @@ impl Daemon {
     }
 
     pub fn upgrade_kernel_sources(&mut self) {
-        if let Some(tracker) = self.kernel.as_mut() {
-            tracker.upgrade();
+        let mut events = Vec::new();
+        let lost = self
+            .kernel
+            .as_mut()
+            .is_some_and(|tracker| tracker.upgrade(&mut events));
+        self.dispatch_kernel_events(events);
+        if lost {
+            self.reconcile_targets(true);
         }
     }
 
     pub fn prune_kernel_bookkeeping(&mut self) {
         self.done.retain(|pid| procfs::is_alive(*pid));
         self.done_exec.retain(|pid, _| self.done.contains(pid));
-        self.ignored.retain(|pid| procfs::is_alive(*pid));
+        self.ignored.retain(|pid, _| procfs::is_alive(*pid));
         self.candidates.retain(|pid, _| procfs::is_alive(*pid));
+        self.yielded.retain(|pid| procfs::is_alive(*pid));
     }
+}
+
+fn dedup_exec_events(events: Vec<KernelEvent>) -> Vec<KernelEvent> {
+    let mut seen_exec = HashSet::new();
+    events
+        .into_iter()
+        .filter(|event| {
+            event.kind != EventKind::Exec
+                || seen_exec.insert((event.pid, event.pre_exec, event.filename.clone()))
+        })
+        .collect()
 }
 
 fn should_clear_done_on_exec(
@@ -454,12 +523,47 @@ impl fmt::Display for EventKind {
 mod tests {
     use super::*;
 
+    fn exec_event(pid: Pid, pre_exec: bool, filename: Option<&str>) -> KernelEvent {
+        KernelEvent {
+            kind: EventKind::Exec,
+            pid,
+            uid: 0,
+            ppid: 0,
+            comm: [0; 16],
+            filename: filename.map(str::to_owned),
+            pre_exec,
+        }
+    }
+
+    #[test]
+    fn dedup_keeps_distinct_exec_paths_for_one_pid() {
+        let mut exit = exec_event(7, false, None);
+        exit.kind = EventKind::Exit;
+        let events = vec![
+            exec_event(7, true, Some("/system/bin/a")),
+            exec_event(7, true, Some("/system/bin/b")),
+            exec_event(7, true, Some("/system/bin/a")),
+            exec_event(7, false, None),
+            exec_event(7, false, None),
+            exit.clone(),
+            exit,
+        ];
+        let kept = dedup_exec_events(events);
+        assert_eq!(kept.len(), 5);
+        assert_eq!(kept[0].filename.as_deref(), Some("/system/bin/a"));
+        assert_eq!(kept[1].filename.as_deref(), Some("/system/bin/b"));
+        assert!(!kept[2].pre_exec);
+        assert_eq!(kept[3].kind, EventKind::Exit);
+        assert_eq!(kept[4].kind, EventKind::Exit);
+    }
+
     #[test]
     fn deduplicates_delayed_multi_source_exec_while_allowing_genuine_reexec() {
         let injected = DoneExec {
             exe: "/system/bin/app_process64".to_owned(),
             recorded_ms: 1_000,
             injected: true,
+            start_ticks: None,
         };
         assert!(!should_clear_done_on_exec(
             Some(&injected),
@@ -506,6 +610,7 @@ mod tests {
             exe: "/system/bin/target".to_owned(),
             recorded_ms: 2_000,
             injected: false,
+            start_ticks: None,
         };
         assert!(!should_clear_done_on_exec(
             Some(&abandoned),

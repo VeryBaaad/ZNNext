@@ -87,6 +87,21 @@ pub fn spawn_detached(executable: &Path, argument: &Path, state: Option<&[u8]>) 
     Ok(child.id() as Pid)
 }
 
+pub fn spawn_detached_args(executable: &Path, args: &[&str]) -> io::Result<Pid> {
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove(handoff::ENV);
+    unsafe {
+        command.pre_exec(|| unistd::setsid().map(|_| ()).map_err(io::Error::from));
+    }
+    let child = command.spawn()?;
+    Ok(child.id() as Pid)
+}
+
 pub fn exit_now(code: i32) -> ! {
     unsafe { libc::_exit(code) }
 }
@@ -136,7 +151,7 @@ pub fn redirect_stdin_null() {
 const MAX_STDIN_PAYLOAD: usize = 64 * 1024;
 const PIPE_WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 
-fn create_pipe_cloexec_nonblock() -> io::Result<(OwnedFd, OwnedFd)> {
+pub(super) fn create_pipe_cloexec_nonblock() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [-1 as libc::c_int; 2];
     let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
     if rc == 0 {

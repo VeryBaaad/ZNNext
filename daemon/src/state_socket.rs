@@ -32,6 +32,7 @@ use nix::sys::socket::{
 };
 
 use crate::sys::Pid;
+use crate::sys::poll::Poller;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CLIENTS: usize = 16;
@@ -65,6 +66,40 @@ impl Server {
             listener: UnixListener::from(listener),
             clients: Vec::new(),
         })
+    }
+
+    pub fn register_poll(&self, poller: &mut Poller) {
+        if self.clients.len() < MAX_CLIENTS {
+            poller.add_readable(self.listener.as_raw_fd());
+        }
+        for client in &self.clients {
+            poller.add_writable(client.stream.as_raw_fd());
+        }
+    }
+
+    pub fn has_ready(&self, poller: &Poller) -> bool {
+        if poller.is_ready(self.listener.as_raw_fd()) {
+            return true;
+        }
+        let now = Instant::now();
+        self.clients
+            .iter()
+            .any(|client| now >= client.deadline || poller.is_ready(client.stream.as_raw_fd()))
+    }
+
+    pub fn next_timeout_ms(&self) -> Option<u64> {
+        let now = Instant::now();
+        self.clients
+            .iter()
+            .map(|client| {
+                let remaining = client.deadline.saturating_duration_since(now);
+                if remaining.is_zero() {
+                    0
+                } else {
+                    remaining.as_nanos().div_ceil(1_000_000) as u64
+                }
+            })
+            .min()
     }
 
     pub fn poll(&mut self, snapshot: impl FnOnce() -> io::Result<Vec<u8>>) -> io::Result<()> {
