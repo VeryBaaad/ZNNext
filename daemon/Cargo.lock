@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "daemon"
-version = "2.22.4+1"
+version = "2.23.0"
 dependencies = [
  "aya",
  "clap",

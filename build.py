@@ -28,7 +28,7 @@ VERSION_PATTERN = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
 
 MODULE_ID = "zygisknextsu"
 MODULE_NAME = "ZNNext"
-VER_NAME = "v2.22.4.1"
+VER_NAME = "v2.23.0"
 UPDATE_URL = "https://raw.githubusercontent.com/Rouyashiki/ZNNext/refs/heads/update/update.json"
 
 MIN_KSU_VERSION = 10940
