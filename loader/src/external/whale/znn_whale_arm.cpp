@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
+ * Copyright (C) 2026 Rouyashiki Developers
  *
  * Portions derived from Whale (https://github.com/asLody/whale),
  * licensed under the Apache License, Version 2.0 (see src/LICENSE).

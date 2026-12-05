@@ -3,7 +3,7 @@
  *
  * This file is part of ZNNext.
  *
- * Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
+ * Copyright (C) 2026 Rouyashiki Developers
  */
 
 #include <algorithm>

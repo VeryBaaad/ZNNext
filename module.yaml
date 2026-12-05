@@ -5,13 +5,17 @@ name: ZNNext
 summary: A from-scratch, standalone implementation of the Zygisk Next API
 description: README.md
 license: GPL-3.0-or-later AND LicenseRef-DCLPL-2.0
-homepage: https://baaad.xyz/
+homepage: https://rouyashiki.org/
 support: https://github.com/Rouyashiki/ZNNext/issues
-tags: [system]
+tags: [system, zygisk-next]
 metamodule: false
 authors:
   - name: baaad
-    url: https://github.com/VeryBaaad
+    url: https://baaad.xyz
+  - name: Anan
+    url: https://anatdx.moe
+  - name: Rouyashiki Developers
+    url: https://github.com/Rouyashiki
 compatibility:
   androidMinApi: 21
   architectures: [arm64-v8a, armeabi-v7a, x86_64, x86, riscv64]

@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 VeryBaaad <verybaad@outlook.com>
+ * Copyright (C) 2026 Rouyashiki Developers
  */
 
 typedef unsigned int __u32;
