@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   common:
-    name: Host Tests, WebUI & KPM
+    name: Host Tests & WebUI
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -43,20 +43,12 @@ jobs:
           key: npm-${{ runner.os }}-${{ hashFiles('webui/package-lock.json') }}
           restore-keys: |
             npm-${{ runner.os }}-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          log-accepted-android-sdk-licenses: 'false'
-          accept-android-sdk-licenses: 'true'
-          packages: 'ndk;30.0.16248370'
-      - name: Build WebUI and KPM
-        run: python3 build.py assembleRelease assembleDebug --components kpm,webui --opt perf --split-debug-symbols
+      - name: Build WebUI
+        run: python3 build.py assembleRelease assembleDebug --components webui --opt perf --split-debug-symbols
       - name: Pack common stage
         run: |
           test -f module/webroot/index.html
-          test -f kpm/build/kpm/release/znn.kpm
-          test -f kpm/build/kpm/debug/znn.kpm
-          tar -cf stage.tar module/webroot kpm/build/kpm/release/znn.kpm kpm/build/kpm/debug/znn.kpm
+          tar -cf stage.tar module/webroot
       - name: Upload common stage
         uses: actions/upload-artifact@v7
         with:

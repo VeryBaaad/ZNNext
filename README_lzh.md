@@ -122,7 +122,6 @@ v[Major].[Minor].[Patch][.Revision]
 
 - [Magisk](https://github.com/topjohnwu/Magisk/)：使諸事皆成
 - [ZygiskNext](https://github.com/Dr-TSNG/ZygiskNext)：原樞機之所參
-- [KernelPatch](https://github.com/bmax121/KernelPatch)：補核模所賴
 - [libcxx](https://github.com/LSPosed/prefab-libcxx)：libc++ 鏈靜之接
 
 <details>

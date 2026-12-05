@@ -34,7 +34,6 @@ mod kernel;
 mod kernel_bpf;
 mod kernel_connector;
 mod kernel_fanotify;
-mod kernel_kpm;
 mod kernel_tracefs;
 mod log;
 mod machikado;

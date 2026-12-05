@@ -49,7 +49,7 @@ const REQUIRED_SIGNED_FILES: [&str; 10] = [
     "uninstall.sh",
 ];
 
-const OPTIONAL_SIGNED_FILES: [&str; 3] = ["bin/znnd32", "lib/libzn_loader.so", "znn.kpm"];
+const OPTIONAL_SIGNED_FILES: [&str; 2] = ["bin/znnd32", "lib/libzn_loader.so"];
 
 const UNSIGNED_ROOT_ALLOWLIST: [&str; 6] = [
     "machikado",
@@ -438,7 +438,6 @@ mod tests {
         fs::write(module.join("module.prop.orig"), b"version=2.0.0\n").unwrap();
         fs::write(module.join("bin/znnd32"), b"znnd32").unwrap();
         fs::write(module.join("lib/libzn_loader.so"), b"loader32").unwrap();
-        fs::write(module.join("znn.kpm"), b"kpm").unwrap();
         fs::write(module.join("lib64/plugins/libzn_inline_dobby.so"), b"p64").unwrap();
         fs::write(module.join("lib/plugins/libzn_inline_dobby.so"), b"p32").unwrap();
         fs::write(module.join("webroot/index.html"), b"<html/>").unwrap();

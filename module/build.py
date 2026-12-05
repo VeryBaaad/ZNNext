@@ -193,7 +193,6 @@ def expand_scripts(stage, variant):
         "MIN_KSUD_VERSION": str(znn.MIN_KSUD_VERSION),
         "MIN_MAGISK_VERSION": str(znn.MIN_MAGISK_VERSION),
         "MIN_APATCH_VERSION": str(znn.MIN_APATCH_VERSION),
-        "KPM_ID": znn.KPM_ID,
     }
     for name in ("customize.sh", "late-load.sh", "post-fs-data.sh", "uninstall.sh"):
         contents = (SOURCE_DIR / name).read_text(encoding="utf-8")
@@ -290,20 +289,6 @@ def required_artifacts(variant):
     return artifacts
 
 
-def copy_kpm(stage, variant, no_kpm):
-    if no_kpm:
-        print("kpm: disabled, the zip will not contain znn.kpm", file=sys.stderr)
-        return
-    artifact = znn.kpm_output(variant) / "znn.kpm"
-    if artifact.is_file():
-        shutil.copy2(artifact, stage / "znn.kpm")
-        print("kpm: packaging KernelPatch backend: znn.kpm", flush=True)
-        return
-    raise znn.BuildError(
-        "znn.kpm was not built; build with a complete NDK or pass --no-kpm"
-    )
-
-
 def eligible_machikado_layouts(stage, packaged_abis=None):
     allowed = None if packaged_abis is None else set(packaged_abis)
     selected = {}
@@ -343,8 +328,6 @@ def sign_stage(stage, packaged_abis=None):
         ]
         if abi != abi32:
             entries.append(("bin/znnd32", f"bin/{abi32}/znnd"))
-        if output == "machikado.arm64":
-            entries.append(("znn.kpm", "znn.kpm"))
         for target, source in entries:
             if not (stage / source).is_file():
                 continue
@@ -556,7 +539,6 @@ def write_compatibility_manifest(archive, sevenzip=None):
         ),
         "minSdk": znn.ANDROID_MIN_SDK,
         "webui": "webroot/index.html" in entries,
-        "kpm": "znn.kpm" in entries,
     }
     path = archive.with_suffix(".compat.json")
     write_text(path, json.dumps(manifest, indent=2) + "\n")
@@ -584,7 +566,7 @@ def write_symbol_archive(output, stage, artifacts, variant):
         symbols.writestr("build-ids.json", json.dumps(build_ids, indent=2) + "\n")
 
 
-def package(variant, no_kpm, sevenzip=None):
+def package(variant, sevenzip=None):
     packaged_abis = znn.selected_abis(os.environ.get("ZNN_ABIS"))
     artifacts = required_artifacts(variant)
     stage = STAGE_ROOT / variant
@@ -601,7 +583,6 @@ def package(variant, no_kpm, sevenzip=None):
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
-    copy_kpm(stage, variant, no_kpm)
     sign_stage(stage, packaged_abis)
     write_checksums(stage)
     archive = znn.zip_path(variant)
@@ -676,7 +657,6 @@ def parse_arguments(argv):
 
     package_parser = subparsers.add_parser("package")
     package_parser.add_argument("variant", choices=znn.VARIANTS)
-    package_parser.add_argument("--no-kpm", action="store_true")
     package_parser.add_argument("--sevenzip", default=None)
 
     for name in (
@@ -694,7 +674,7 @@ def parse_arguments(argv):
 def main(argv=None):
     options = parse_arguments(argv)
     if options.command == "package":
-        package(options.variant, options.no_kpm, options.sevenzip)
+        package(options.variant, options.sevenzip)
     elif options.command == "push":
         push(options.variant)
     elif options.command == "install-ksu":

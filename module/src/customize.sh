@@ -7,7 +7,6 @@ MIN_KSU_VERSION=@MIN_KSU_VERSION@
 MIN_KSUD_VERSION=@MIN_KSUD_VERSION@
 MIN_MAGISK_VERSION=@MIN_MAGISK_VERSION@
 MIN_APATCH_VERSION=@MIN_APATCH_VERSION@
-KPM_ID=@KPM_ID@
 
 if [ "$BOOTMODE" ] && [ "$KSU" ]; then
   ui_print "- Installing from KernelSU app"
@@ -308,33 +307,8 @@ if [ ! -e "$active_config" ] && [ -f "$legacy_config" ] && [ ! -L "$legacy_confi
   mv -f "$active_config.tmp" "$active_config" || abort_verify "Failed to install migrated config"
 fi
 
-if [ "$ARCH" = "arm64" ] && [ "$IS64BIT" = "true" ]; then
-  if zip_has_file 'znn.kpm'; then
-    extract "$ZIPFILE" 'znn.kpm' "$MODPATH"
-    if [ "$APATCH" ] && [ "$APATCH_VER_CODE" -ge 11278 ]; then
-      ui_print "- Installing KernelPatch module"
-      kpm_dir="/data/adb/ap/kpm/$KPM_ID"
-      kpm_tmp="$kpm_dir/$KPM_ID.kpm.tmp"
-      kpm_dest="$kpm_dir/$KPM_ID.kpm"
-      mkdir -p "$kpm_dir" || abort_verify "Unable to create KPM directory"
-      rm -f "$kpm_tmp"
-      cp -f "$MODPATH/znn.kpm" "$kpm_tmp" || {
-        rm -f "$kpm_tmp"
-        abort_verify "Failed to stage KernelPatch module"
-      }
-      chmod 600 "$kpm_tmp" || {
-        rm -f "$kpm_tmp"
-        abort_verify "Failed to set permissions on KernelPatch module"
-      }
-      chown 0:0 "$kpm_tmp" 2>/dev/null || true
-      mv -f "$kpm_tmp" "$kpm_dest" || {
-        rm -f "$kpm_tmp"
-        abort_verify "Failed to install KernelPatch module"
-      }
-    fi
-  elif [ "$APATCH" ]; then
-    rm -rf "/data/adb/ap/kpm/$KPM_ID"
-  fi
+if [ "$APATCH" ]; then
+  rm -rf /data/adb/ap/kpm/znnext
 fi
 
 ui_print "- Setting permissions"
