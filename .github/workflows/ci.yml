@@ -215,7 +215,7 @@ jobs:
             daemon-cargo-${{ runner.os }}-
       - name: Download ephemeral devkey
         if: needs.devkey.outputs.use_devkey == 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: stage-devkey
           path: .ci-devkey
@@ -269,7 +269,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Download ephemeral devkey
         if: needs.devkey.outputs.use_devkey == 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: stage-devkey
           path: .ci-devkey
@@ -300,7 +300,7 @@ jobs:
           accept-android-sdk-licenses: 'true'
           packages: 'ndk;30.0.16248370'
       - name: Download staged build outputs
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: stage-*
           path: .ci-stage
