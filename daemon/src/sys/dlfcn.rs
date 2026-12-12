@@ -27,6 +27,8 @@ use std::os::fd::RawFd;
 
 #[cfg(target_os = "android")]
 const ANDROID_DLEXT_USE_LIBRARY_FD: u64 = 0x10;
+#[cfg(target_os = "android")]
+const ANDROID_DLEXT_FORCE_LOAD: u64 = 0x40;
 const COMPANION_API_MIN: c_int = 3;
 const COMPANION_API_MAX: c_int = 4;
 
@@ -69,7 +71,7 @@ impl Library {
         let handle = match &path {
             Some(path) => {
                 let extinfo = AndroidDlextinfo {
-                    flags: ANDROID_DLEXT_USE_LIBRARY_FD,
+                    flags: ANDROID_DLEXT_USE_LIBRARY_FD | ANDROID_DLEXT_FORCE_LOAD,
                     reserved_addr: std::ptr::null_mut(),
                     reserved_size: 0,
                     relro_fd: -1,

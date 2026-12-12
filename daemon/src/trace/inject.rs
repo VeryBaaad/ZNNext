@@ -43,8 +43,15 @@ use super::{
 const STACK_MASK: usize = !0xF;
 const STACK_SCRATCH: usize = 0x90;
 const ANDROID_DLEXT_USE_LIBRARY_FD: u64 = 0x10;
+const ANDROID_DLEXT_FORCE_LOAD: u64 = 0x40;
 const ANDROID_DLEXT_USE_NAMESPACE: u64 = 0x200;
 const RTLD_NOW: usize = 2;
+
+fn android_sdk_level(_pid: Pid) -> i32 {
+    crate::sys::prop::system_property("ro.build.version.sdk")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
+}
 
 impl Daemon {
     pub(super) fn start_file(
@@ -254,6 +261,9 @@ impl Daemon {
 
         let mut extinfo = [0u8; 48];
         let mut flags = ANDROID_DLEXT_USE_LIBRARY_FD;
+        if android_sdk_level(pid) >= 23 {
+            flags |= ANDROID_DLEXT_FORCE_LOAD;
+        }
         if tracee.loader_namespace != 0 {
             flags |= ANDROID_DLEXT_USE_NAMESPACE;
             if tracee.arch.is_64() {

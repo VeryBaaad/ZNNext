@@ -27,7 +27,10 @@
 #include <unistd.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
+
+extern "C" int __system_property_get(const char* name, char* value);
 
 #include "log.h"
 #include "process/self.h"
@@ -40,6 +43,13 @@ using PublicDlopenExtFn = void* (*)(const char*, int, const android_dlextinfo*);
 using LoaderDlopenExtFn = void* (*)(const char*, int, const android_dlextinfo*,
                                     const void*);
 using GetExportedNamespaceFn = android_namespace_t* (*)(const char*);
+constexpr uint64_t kAndroidDlextForceLoad = 0x40;
+
+int androidSdkLevel() {
+  char value[92] = {};
+  if (__system_property_get("ro.build.version.sdk", value) <= 0) return 0;
+  return atoi(value);
+}
 
 struct ResolvedDlopenExt {
   void* libdl_handle = nullptr;
@@ -159,6 +169,7 @@ void* dlopenFd(int fd, const char* name, int flags) {
 
   android_dlextinfo ext = {};
   ext.flags = ANDROID_DLEXT_USE_LIBRARY_FD;
+  if (androidSdkLevel() >= 23) ext.flags |= kAndroidDlextForceLoad;
   ext.library_fd = fd;
   if (fn.apex_system_ns) {
     ext.flags |= ANDROID_DLEXT_USE_NAMESPACE;
@@ -180,6 +191,9 @@ void* dlopenFd(int fd, const char* name, int flags) {
   (void)lseek(fd, 0, SEEK_SET);
   android_dlextinfo fallback_ext = {};
   fallback_ext.flags = ANDROID_DLEXT_USE_LIBRARY_FD;
+  if (androidSdkLevel() >= 23) {
+    fallback_ext.flags |= kAndroidDlextForceLoad;
+  }
   fallback_ext.library_fd = fd;
   return fn.loader_fn(name, flags, &fallback_ext, entry);
 }
