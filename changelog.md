@@ -1,1 +1,5 @@
-**Full Changelog**: https://github.com/Rouyashiki/ZNNext/compare/v2.22.4.1...v2.23.0
+## What's Changed
+* feat(hook)!: plugin-based hook engines by @VeryBaaad in https://github.com/VeryBaaad/ZNNext/pull/277
+
+
+**Full Changelog**: https://github.com/VeryBaaad/ZNNext/compare/v2.23.0...v3.0.0
