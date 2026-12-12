@@ -162,7 +162,8 @@ bool parsePlan(const void* raw, Plan& out) {
       !blobString(blob, blob_size, header.plt_engine, out.plt_engine) ||
       !blobString(blob, blob_size, header.plt_fallback_engine,
                   out.plt_fallback_engine) ||
-      !blobString(blob, blob_size, header.debugdata, out.debugdata)) {
+      !blobString(blob, blob_size, header.debugdata, out.debugdata) ||
+      !blobString(blob, blob_size, header.linker, out.linker)) {
     LOGE("boot plan: option names are out of bounds");
     return false;
   }

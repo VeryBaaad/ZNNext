@@ -91,6 +91,7 @@ pub(super) struct PlanEngines {
     pub(super) plt_fd: i32,
     pub(super) plt_fallback_fd: i32,
     pub(super) debugdata: String,
+    pub(super) linker: String,
     pub(super) allow_inline_chain: bool,
 }
 
@@ -106,6 +107,7 @@ impl Default for PlanEngines {
             plt_fd: -1,
             plt_fallback_fd: -1,
             debugdata: String::new(),
+            linker: "dynamic".to_owned(),
             allow_inline_chain: false,
         }
     }

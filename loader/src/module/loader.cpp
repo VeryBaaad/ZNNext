@@ -36,6 +36,7 @@
 #include "ipc/channel.h"
 #include "log.h"
 #include "module/handle.h"
+#include "module/linker.h"
 #include "process/self.h"
 #include "utils/dlext.h"
 #include "utils/elf_util.h"
@@ -79,6 +80,7 @@ std::vector<ModuleHandle*>& loadedModules() {
 }
 
 void companionAtforkPrepare() {
+  linker::prepareFork();
   loadedMutex().lock();
   for (ModuleHandle* h : loadedModules()) {
     if (h) h->companion_mutex.lock();
@@ -97,6 +99,7 @@ void companionAtforkParent() {
     if (*it) (*it)->companion_mutex.unlock();
   }
   loadedMutex().unlock();
+  linker::parentFork();
 }
 
 void companionAtforkChild() {
@@ -114,6 +117,7 @@ void companionAtforkChild() {
     }
   }
   loadedMutex().unlock();
+  linker::childFork();
 }
 
 void ensureCompanionAtforkRegistered() {
@@ -165,32 +169,31 @@ void loadEntry(const Plan& plan, PlanModule& entry) {
     }
 
     const int orig_fd = module_fd;
-    void* lib = dlopenFd(module_fd, entry.path.c_str(), RTLD_NOW);
-    close(module_fd);
-    module_fd = -1;
-    if (!lib) {
-      const char* err = dlerror();
-      LOGE("dlopen %s (fd %d) failed: %s", entry.path.c_str(), orig_fd,
-           err ? err : "unknown error");
+    auto library = std::make_unique<linker::Library>();
+    const linker::Backend backend = linker::parseBackend(plan.linker);
+    if (!library->load(module_fd, entry.path.c_str(), backend)) {
+      LOGE("%s could not be loaded with the selected linker (fd %d)",
+           entry.path.c_str(), orig_fd);
       return;
     }
+    close(module_fd);
+    module_fd = -1;
 
-    auto* m = reinterpret_cast<ZygiskNextModule*>(dlsym(lib, "zn_module"));
+    auto* m = reinterpret_cast<ZygiskNextModule*>(library->symbol("zn_module"));
     if (!m || !m->onModuleLoaded) {
       LOGE("%s does not export zn_module", entry.path.c_str());
-      dlclose(lib);
       return;
     }
     if (m->target_api_version < 1 ||
         m->target_api_version > ZYGISK_NEXT_API_VERSION) {
       LOGW("%s declares API version %d, which is not supported",
            entry.path.c_str(), m->target_api_version);
-      dlclose(lib);
       return;
     }
 
     auto handle = std::unique_ptr<ModuleHandle>(new ModuleHandle());
     handle->lib_path = entry.path;
+    handle->module_library = std::move(*library);
 
     if (entry.companion) {
       handle->has_companion = true;
@@ -264,7 +267,8 @@ void loadEntry(const Plan& plan, PlanModule& entry) {
                         entry.companion && process::isSpawnerProcess(),
                         &record.loaded};
 
-    LOGI("loading module %s (companion=%s, api=%d)", entry.path.c_str(),
+    LOGI("loading module %s (linker=%s, companion=%s, api=%d)",
+         entry.path.c_str(), plan.linker.c_str(),
          entry.companion ? "yes" : "no", m->target_api_version);
     m->onModuleLoaded(raw_handle, api::apiForVersion(m->target_api_version));
     record.loaded = true;

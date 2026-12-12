@@ -51,6 +51,7 @@ struct Plan {
         plt_fd(other.plt_fd),
         plt_fallback_fd(other.plt_fallback_fd),
         debugdata(std::move(other.debugdata)),
+        linker(std::move(other.linker)),
         nonce(other.nonce),
         allow_inline_chain(other.allow_inline_chain) {
     for (size_t i = 0; i < sizeof(token); ++i) token[i] = other.token[i];
@@ -73,6 +74,7 @@ struct Plan {
       plt_fd = other.plt_fd;
       plt_fallback_fd = other.plt_fallback_fd;
       debugdata = std::move(other.debugdata);
+      linker = std::move(other.linker);
       nonce = other.nonce;
       allow_inline_chain = other.allow_inline_chain;
       for (size_t i = 0; i < sizeof(token); ++i) token[i] = other.token[i];
@@ -112,6 +114,7 @@ struct Plan {
   int plt_fd = -1;
   int plt_fallback_fd = -1;
   std::string debugdata;
+  std::string linker = "dynamic";
   uint32_t nonce = 0;
   uint8_t token[16] = {};
   bool allow_inline_chain = false;

@@ -79,6 +79,11 @@ pub fn compare(
         ("plt32", current.plt_hook32, proposed.plt_hook32.as_deref()),
         ("mode", Some(current.mode), Some(proposed.mode.as_str())),
         (
+            "linker",
+            Some(current.linker),
+            Some(proposed.linker.as_str()),
+        ),
+        (
             "debugdata",
             Some(current.debugdata),
             Some(proposed.debugdata.as_str()),

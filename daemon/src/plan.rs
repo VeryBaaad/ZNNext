@@ -23,12 +23,12 @@ use std::fmt::Write as _;
 use std::io::Read;
 
 pub const PLAN_MAGIC: u32 = 0x5A4E_4E31; //"ZNN1"
-pub const PLAN_VERSION: u32 = 5;
+pub const PLAN_VERSION: u32 = 6;
 pub const PLAN_ALLOW_INLINE_CHAIN: u32 = 1 << 0;
 pub const MODULE_COMPANION: u32 = 1 << 0;
 pub const MAX_MODULES: usize = 32;
 pub const MAX_BYTES: usize = 32 * 1024;
-pub const HEADER_SIZE: usize = 100;
+pub const HEADER_SIZE: usize = 108;
 pub const MODULE_SIZE: usize = 20;
 
 const CHANNEL_PREFIX: &str = "znn";
@@ -65,6 +65,7 @@ pub struct Plan {
     pub plt_fd: i32,
     pub plt_fallback_fd: i32,
     pub debugdata: String,
+    pub linker: String,
     pub options: u32,
     pub nonce: u32,
     pub token: [u8; 16],
@@ -96,6 +97,7 @@ pub fn fits_budget(
     plt_engine: &str,
     plt_fallback_engine: &str,
     debugdata: &str,
+    linker: &str,
     modules: &[PlanModule],
 ) -> bool {
     if modules.len() > MAX_MODULES
@@ -114,6 +116,7 @@ pub fn fits_budget(
         plt_engine,
         plt_fallback_engine,
         debugdata,
+        linker,
     ] {
         total = total.and_then(|acc| str_bytes(s).and_then(|n| acc.checked_add(n)));
     }
@@ -165,6 +168,7 @@ impl Plan {
         let plt = push_string(&mut blob, &self.plt_engine);
         let plt_fallback = push_string(&mut blob, &self.plt_fallback_engine);
         let debugdata = push_string(&mut blob, &self.debugdata);
+        let linker = push_string(&mut blob, &self.linker);
         let paths: Vec<(u32, u32)> = self
             .modules
             .iter()
@@ -193,6 +197,7 @@ impl Plan {
         push_string_ref(&mut out, plt);
         push_string_ref(&mut out, plt_fallback);
         push_string_ref(&mut out, debugdata);
+        push_string_ref(&mut out, linker);
         push_u32(&mut out, self.options);
 
         for (module, path) in self.modules.iter().zip(paths) {
@@ -293,6 +298,7 @@ mod tests {
             plt_fd: 10,
             plt_fallback_fd: 11,
             debugdata: "xz".to_owned(),
+            linker: "dynamic".to_owned(),
             options: 0,
             nonce: 0x1234_5678,
             token: [0xAB; 16],
@@ -333,6 +339,9 @@ mod tests {
         assert_eq!(word(88), 31);
         assert_eq!(word(92), 2);
         assert_eq!(&bytes[blob + 31..blob + 33], b"xz");
+        assert_eq!(word(96), 34);
+        assert_eq!(word(100), 7);
+        assert_eq!(&bytes[blob + 34..blob + 41], b"dynamic");
 
         assert_eq!(signed(HEADER_SIZE), 12);
         assert_eq!(word(HEADER_SIZE + 4), MODULE_COMPANION);
@@ -371,6 +380,7 @@ mod tests {
             plt_fd: -1,
             plt_fallback_fd: -1,
             debugdata: String::new(),
+            linker: "dynamic".to_owned(),
             options: 0,
             nonce: 1,
             token: [0; 16],
@@ -394,6 +404,7 @@ mod tests {
             plt_fd: -1,
             plt_fallback_fd: -1,
             debugdata: "xz".to_owned(),
+            linker: "dynamic".to_owned(),
             options: 0,
             nonce: 1,
             token: [0; 16],
@@ -414,6 +425,7 @@ mod tests {
             "yukiplt",
             "lsplt",
             "xz",
+            "dynamic",
             &ok_modules
         ));
 
@@ -421,13 +433,13 @@ mod tests {
             .map(|i| PlanModule::new(i as u32, "/x".to_owned(), false))
             .collect();
         assert!(!fits_budget(
-            "dobby", "disable", "lsplt", "disable", "xz", &too_many
+            "dobby", "disable", "lsplt", "disable", "xz", "dynamic", &too_many
         ));
 
         let huge_path = "/".repeat(MAX_BYTES);
         let too_large = vec![PlanModule::new(0, huge_path, false)];
         assert!(!fits_budget(
-            "dobby", "disable", "lsplt", "disable", "xz", &too_large
+            "dobby", "disable", "lsplt", "disable", "xz", "dynamic", &too_large
         ));
     }
 

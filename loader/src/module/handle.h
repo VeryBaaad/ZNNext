@@ -30,6 +30,8 @@
 #include <mutex>
 #include <string>
 
+#include "module/linker.h"
+
 namespace znn {
 
 struct TrackedFd {
@@ -99,6 +101,7 @@ struct ModuleHandle {
   }
 
   std::string lib_path;
+  module::linker::Library module_library;
   bool has_companion = false;
   uint32_t companion_nonce = 0;
   uint32_t companion_index = 0;

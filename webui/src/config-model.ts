@@ -38,6 +38,7 @@ export const HOOK_ROWS: HookRow[] = [
   { kind: "plt", field: "pltHook", labelKey: "config.pltHook" },
   { kind: "plt32", field: "pltHook32", labelKey: "config.pltHook32" },
   { kind: "mode", field: "mode", labelKey: "config.mode" },
+  { kind: "linker", field: "linker", labelKey: "config.linker" },
   { kind: "debugdata", field: "debugdata", labelKey: "config.debugdata" },
   {
     kind: "hot-update",
@@ -91,6 +92,7 @@ export function hookOptionLabel(
   system?: SystemInfo | null,
 ): string {
   if (kind === "mode") return t(`config.mode.${id}`);
+  if (kind === "linker") return t(`config.linker.${id}`);
   if (kind === "debugdata") return t(`config.debugdata.${id}`);
   if (kind === "disable-zn") return t(`config.disableZn.${id}`);
   if (kind === "hot-update") return t(`config.hotUpdate.${id}`);

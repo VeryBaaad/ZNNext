@@ -3,6 +3,19 @@
  *
  * This file is part of ZNNext.
  *
+ * ZNNext is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * ZNNext is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
+ *
  * Copyright (C) 2026 VeryBaaad
  */
 
@@ -76,7 +89,7 @@ static_assert(sizeof(znn::ipc::PlanString) == 8);
 static_assert(alignof(znn::ipc::PlanString) == 4);
 static_assert(sizeof(znn::ipc::PlanModule) == 20);
 static_assert(alignof(znn::ipc::PlanModule) == 4);
-static_assert(sizeof(znn::ipc::Plan) == 100);
+static_assert(sizeof(znn::ipc::Plan) == 108);
 static_assert(alignof(znn::ipc::Plan) == 4);
 static_assert(sizeof(znn::hook::backend::PltTarget::inode) == 8);
 static_assert(sizeof(znn::hook::backend::PltTarget::file_offset) == 8);
@@ -98,15 +111,15 @@ static_assert(std::is_same_v<decltype(znn::hook::backend::HostServices::
                                           check_arm64_relocated_bti_safety),
                              bool (*)(uintptr_t, size_t)>);
 
-// --- Test 0: Production Plan v5 and Backend HostServices wire layouts ---
+// --- Test 0: Production Plan v6 and Backend HostServices wire layouts ---
 void testProductionPlanAndBackendAbi() {
   using znn::ipc::Plan;
   using znn::ipc::PlanModule;
   using znn::ipc::PlanString;
 
   EXPECT_EQ(znn::ipc::kPlanMagic, 0x5A4E4E31u);
-  EXPECT_EQ(znn::ipc::kPlanVersion, 5u);
-  EXPECT_EQ(znn::ipc::kPlanHeaderSize, 100u);
+  EXPECT_EQ(znn::ipc::kPlanVersion, 6u);
+  EXPECT_EQ(znn::ipc::kPlanHeaderSize, 108u);
   EXPECT_EQ(znn::ipc::kPlanModuleSize, 20u);
   EXPECT_EQ(znn::ipc::kCompanionTokenBytes, 16u);
 
@@ -134,7 +147,8 @@ void testProductionPlanAndBackendAbi() {
   EXPECT_EQ(offsetof(Plan, plt_engine), 72u);
   EXPECT_EQ(offsetof(Plan, plt_fallback_engine), 80u);
   EXPECT_EQ(offsetof(Plan, debugdata), 88u);
-  EXPECT_EQ(offsetof(Plan, options), 96u);
+  EXPECT_EQ(offsetof(Plan, linker), 96u);
+  EXPECT_EQ(offsetof(Plan, options), 104u);
 
   EXPECT_EQ(znn::hook::backend::kBackendAbiVersion, 4u);
   EXPECT_EQ(static_cast<uint32_t>(znn::hook::backend::kCapSupportsUnhook), 1u);

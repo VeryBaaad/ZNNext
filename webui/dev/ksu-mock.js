@@ -102,6 +102,7 @@
     plt: 'pltHook',
     plt32: 'pltHook32',
     mode: 'mode',
+    linker: 'linker',
     debugdata: 'debugdata',
     'disable-zn': 'disableZn',
     'hot-update': 'hotUpdate',
@@ -118,6 +119,7 @@
     pltHook: { value: 'lsplt', options: ['lsplt', 'disable'] },
     pltHook32: { value: 'lsplt', options: ['lsplt', 'disable'] },
     mode: { value: statusOverride === 'fallback' ? 'kernel' : 'proc', options: ['auto', 'kernel', 'ptrace', 'proc', 'late'] },
+    linker: { value: params.get('linker') || 'dynamic', options: ['dynamic', 'csoloader', 'yukilinker'] },
     debugdata: { value: 'lzma', options: ['lzma', 'xz', 'libarchive'] },
     disableZn: { value: 'true', options: ['true', 'false'] },
     hotUpdate: { value: 'false', options: ['true', 'false'] },
@@ -510,6 +512,7 @@
           inline: state.config.inlineHook.options[0],
           plt: state.config.pltHook.options[0],
           mode: 'auto',
+          linker: 'dynamic',
           debugdata: state.config.debugdata.options[0],
           'disable-zn': 'true',
           'hot-update': 'false',
@@ -530,7 +533,7 @@
         var entry = key ? state.config[key] : null;
         if (!entry) {
           throw new Error(
-            'usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>',
+            'usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>',
           );
         }
         if (entry.options.indexOf(value) < 0) {

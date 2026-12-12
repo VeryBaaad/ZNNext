@@ -52,6 +52,10 @@ pub const HOT_UPDATE_FALSE: &str = "false";
 pub const CHAIN_INLINE_HOOK_TRUE: &str = "true";
 pub const CHAIN_INLINE_HOOK_FALSE: &str = "false";
 
+pub const LINKER_DYNAMIC: &str = "dynamic";
+pub const LINKER_CSOLOADER: &str = "csoloader";
+pub const LINKER_YUKILINKER: &str = "yukilinker";
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct HookConfig {
@@ -64,6 +68,8 @@ pub struct HookConfig {
     #[serde(rename = "plt32", skip_serializing_if = "Option::is_none")]
     pub plt_hook32: Option<String>,
     pub mode: String,
+    #[serde(default = "linker_default")]
+    pub linker: String,
     pub debugdata: String,
     pub disable_zn: String,
     pub hot_update: String,
@@ -90,6 +96,7 @@ pub struct HookConfigReport {
     #[serde(rename = "pltHook32", skip_serializing_if = "Option::is_none")]
     plt_hook32: Option<HookOption>,
     mode: HookOption,
+    linker: HookOption,
     debugdata: HookOption,
     #[serde(rename = "disableZn")]
     disable_zn: HookOption,
@@ -146,6 +153,39 @@ pub fn debugdata_options() -> Vec<String> {
         .to_vec()
 }
 
+pub fn linker_options() -> Vec<String> {
+    linker_options_for(runtime_abi(), sdk_level())
+}
+
+fn sdk_level() -> i32 {
+    crate::sys::prop::system_property("ro.build.version.sdk")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
+}
+
+fn linker_options_for(abi: &str, sdk: i32) -> Vec<String> {
+    let mut options = vec![LINKER_DYNAMIC.to_owned()];
+    if supports_csoloader(abi) {
+        options.push(LINKER_CSOLOADER.to_owned());
+    }
+    if supports_yukilinker(abi, sdk) {
+        options.push(LINKER_YUKILINKER.to_owned());
+    }
+    options
+}
+
+fn supports_csoloader(abi: &str) -> bool {
+    matches!(abi, "arm64-v8a" | "armeabi-v7a" | "x86" | "x86_64")
+}
+
+fn supports_yukilinker(abi: &str, sdk: i32) -> bool {
+    match abi {
+        "arm64-v8a" | "armeabi-v7a" | "x86" | "x86_64" => sdk >= 26,
+        "riscv64" => sdk >= 37,
+        _ => false,
+    }
+}
+
 pub fn disable_zn_options() -> Vec<String> {
     [DISABLE_ZN_TRUE, DISABLE_ZN_FALSE]
         .map(str::to_owned)
@@ -176,6 +216,10 @@ fn chain_inline_hook_default() -> String {
     CHAIN_INLINE_HOOK_FALSE.to_owned()
 }
 
+fn linker_default() -> String {
+    LINKER_DYNAMIC.to_owned()
+}
+
 pub fn option_in(options: &[String], value: &str) -> bool {
     options.iter().any(|option| option == value)
 }
@@ -195,6 +239,7 @@ impl HookConfig {
             "plt" => Some(plt_hook_options()),
             "plt32" => sibling_abi().map(plt_hook_options_for),
             "mode" => Some(tracking_mode_options()),
+            "linker" => Some(linker_options()),
             "debugdata" => Some(debugdata_options()),
             "disable-zn" => Some(disable_zn_options()),
             "hot-update" => Some(hot_update_options()),
@@ -211,6 +256,7 @@ impl HookConfig {
             "plt" => self.plt_hook = value.to_owned(),
             "plt32" => self.plt_hook32 = Some(value.to_owned()),
             "mode" => self.mode = value.to_owned(),
+            "linker" => self.linker = value.to_owned(),
             "debugdata" => self.debugdata = value.to_owned(),
             "disable-zn" => self.disable_zn = value.to_owned(),
             "hot-update" => self.hot_update = value.to_owned(),
@@ -260,6 +306,10 @@ impl HookConfig {
             mode: HookOption {
                 value: self.mode.clone(),
                 options: tracking_mode_options(),
+            },
+            linker: HookOption {
+                value: self.linker.clone(),
+                options: linker_options(),
             },
             debugdata: HookOption {
                 value: self.debugdata.clone(),
@@ -325,6 +375,7 @@ fn effective_from(stored: Option<StoredConfig>) -> HookConfig {
     let plt_options = plt_hook_options();
     let mode_options = tracking_mode_options();
     let debugdata_choices = debugdata_options();
+    let linker_choices = linker_options();
     let disable_zn_choices = disable_zn_options();
     let hot_update_choices = hot_update_options();
     let mut config = HookConfig {
@@ -337,6 +388,7 @@ fn effective_from(stored: Option<StoredConfig>) -> HookConfig {
         plt_hook: plt_options.first().cloned().unwrap_or_default().to_owned(),
         plt_hook32: None,
         mode: MODE_AUTO.to_owned(),
+        linker: linker_default(),
         debugdata: debugdata_choices
             .first()
             .cloned()
@@ -369,6 +421,9 @@ fn effective_from(stored: Option<StoredConfig>) -> HookConfig {
     }
     if option_in(&mode_options, &stored.mode) {
         config.mode = stored.mode;
+    }
+    if option_in(&linker_choices, &stored.linker) {
+        config.linker = stored.linker;
     }
     if option_in(&debugdata_choices, &stored.debugdata) {
         config.debugdata = stored.debugdata;
@@ -406,8 +461,9 @@ fn file_contents(config: &HookConfig) -> String {
         contents.push_str(&format!("plt_hook32={value}\n"));
     }
     contents.push_str(&format!(
-        "mode={}\ndebugdata={}\ndisable_zn={}\nhot_update={}\nplugin_updates={}\nchain_inline_hook={}\n",
+        "mode={}\nlinker={}\ndebugdata={}\ndisable_zn={}\nhot_update={}\nplugin_updates={}\nchain_inline_hook={}\n",
         config.mode,
+        config.linker,
         config.debugdata,
         config.disable_zn,
         config.hot_update,
@@ -423,6 +479,7 @@ struct StoredConfig {
     plt_hook: String,
     plt_hook32: String,
     mode: String,
+    linker: String,
     debugdata: String,
     disable_zn: String,
     hot_update: String,
@@ -441,6 +498,7 @@ fn parse_file(contents: &str) -> StoredConfig {
         plt_hook: String::new(),
         plt_hook32: String::new(),
         mode: String::new(),
+        linker: String::new(),
         debugdata: String::new(),
         disable_zn: String::new(),
         hot_update: String::new(),
@@ -465,6 +523,7 @@ fn parse_file(contents: &str) -> StoredConfig {
             "plt_hook" => stored.plt_hook = value.to_owned(),
             "plt_hook32" => stored.plt_hook32 = value.to_owned(),
             "mode" => stored.mode = value.to_owned(),
+            "linker" => stored.linker = value.to_owned(),
             "debugdata" => stored.debugdata = value.to_owned(),
             "disable_zn" => stored.disable_zn = value.to_owned(),
             "hot_update" => stored.hot_update = value.to_owned(),
@@ -488,6 +547,7 @@ mod tests {
             plt_hook: "lsplt".to_owned(),
             plt_hook32: None,
             mode: MODE_AUTO.to_owned(),
+            linker: LINKER_DYNAMIC.to_owned(),
             debugdata: DEBUGDATA_LZMA.to_owned(),
             disable_zn: DISABLE_ZN_TRUE.to_owned(),
             hot_update: HOT_UPDATE_FALSE.to_owned(),
@@ -533,6 +593,42 @@ mod tests {
         assert_eq!(config.report().chain_inline_hook.value, "true");
         let persisted = effective_from(Some(parse_file(&file_contents(&config))));
         assert_eq!(persisted.chain_inline_hook, CHAIN_INLINE_HOOK_TRUE);
+    }
+
+    #[test]
+    fn linker_defaults_dynamic_and_round_trips() {
+        let mut config = defaults();
+        assert_eq!(config.linker, LINKER_DYNAMIC);
+        assert_eq!(
+            linker_options_for("arm64-v8a", 25),
+            vec![LINKER_DYNAMIC, LINKER_CSOLOADER]
+        );
+        assert_eq!(
+            linker_options_for("arm64-v8a", 26),
+            vec![LINKER_DYNAMIC, LINKER_CSOLOADER, LINKER_YUKILINKER]
+        );
+        assert_eq!(linker_options_for("riscv64", 36), vec![LINKER_DYNAMIC]);
+        assert_eq!(
+            linker_options_for("riscv64", 37),
+            vec![LINKER_DYNAMIC, LINKER_YUKILINKER]
+        );
+        assert_eq!(linker_options_for("mips64", 37), vec![LINKER_DYNAMIC]);
+        assert_eq!(linker_options_for("armeabi", 37), vec![LINKER_DYNAMIC]);
+        for value in [LINKER_DYNAMIC, LINKER_CSOLOADER, LINKER_YUKILINKER] {
+            config.set("linker", value);
+            assert_eq!(parse_file(&file_contents(&config)).linker, value);
+        }
+    }
+
+    #[test]
+    fn old_config_and_snapshot_default_to_dynamic_linker() {
+        let old = parse_file("mode=auto\ndebugdata=lzma\n");
+        assert_eq!(effective_from(Some(old)).linker, LINKER_DYNAMIC);
+
+        let mut snapshot = serde_json::to_value(defaults()).unwrap();
+        snapshot.as_object_mut().unwrap().remove("linker");
+        let old_snapshot: HookConfig = serde_json::from_value(snapshot).unwrap();
+        assert_eq!(old_snapshot.linker, LINKER_DYNAMIC);
     }
 
     #[test]

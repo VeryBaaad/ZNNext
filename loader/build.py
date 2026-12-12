@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 import build as znn
 
 DEPENDENCY_DIR = ROOT / "loader" / "build" / "deps"
+YUKILINKER_ABIS = {"arm64-v8a", "armeabi-v7a", "x86", "x86_64", "riscv64"}
 
 
 def sha256_file(path):
@@ -173,6 +174,78 @@ def fmt_version(version):
     return ".".join(str(part) for part in version)
 
 
+def build_yukilinker_backend(
+    abi, variant, build_type, optimization, linker_flags, ndk, cxx_dir, cmake,
+    cmake_version_value, jobs, ccache, verbose
+):
+    api = 37 if abi == "riscv64" else 26
+    build_dir = ROOT / "loader" / "build" / "yukilinker" / variant / abi
+    output_dir = build_dir / "out"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    arguments = [
+        "-S",
+        str(ROOT / "loader" / "src" / "yukilinker-backend"),
+        "-B",
+        str(build_dir),
+        "-G",
+        "Ninja",
+        f"-DCMAKE_TOOLCHAIN_FILE={ndk / 'build/cmake/android.toolchain.cmake'}",
+        f"-DANDROID_ABI={abi}",
+        f"-DANDROID_PLATFORM=android-{api}",
+        f"-DANDROID_STL=none",
+        f"-Dcxx_DIR={cxx_dir}",
+        f"-DCMAKE_BUILD_TYPE={build_type}",
+        f"-DCMAKE_LIBRARY_OUTPUT_DIRECTORY={output_dir}",
+        f"-DCMAKE_SHARED_LINKER_FLAGS={linker_flags}",
+        f"-DCMAKE_CXX_FLAGS_{build_type.upper()}={optimization}",
+    ]
+    ninja_name = "ninja.exe" if os.name == "nt" else "ninja"
+    sibling_ninja = Path(cmake).with_name(ninja_name)
+    if sibling_ninja.is_file():
+        arguments.append(f"-DCMAKE_MAKE_PROGRAM={sibling_ninja}")
+    elif shutil.which("ninja"):
+        arguments.append(f"-DCMAKE_MAKE_PROGRAM={shutil.which('ninja')}")
+    if cmake_version_value >= (4, 0, 0):
+        arguments.append("-DCMAKE_POLICY_VERSION_MINIMUM=3.5")
+    if ccache:
+        arguments.append(f"-DNDK_CCACHE={ccache}")
+
+    if verbose:
+        znn.run([cmake, *arguments], prefix=f"YukiLinker {abi} configure")
+    else:
+        znn.run_capture([cmake, *arguments])
+    znn.run(
+        [
+            cmake,
+            "--build",
+            str(build_dir),
+            "--target",
+            "znn_yukilinker_backend",
+            "--parallel",
+            str(jobs),
+        ],
+        prefix=f"YukiLinker {abi}",
+    )
+    library = output_dir / "libznn_yukilinker_backend.so"
+    if not library.is_file():
+        raise znn.BuildError(f"YukiLinker produced no backend for {abi}")
+
+    assembly = ROOT / "loader" / "build" / "generated" / variant / abi / "yukilinker_backend.S"
+    assembly.parent.mkdir(parents=True, exist_ok=True)
+    escaped = library.resolve().as_posix().replace("\\", "\\\\").replace('"', '\\"')
+    assembly.write_text(
+        ".section .rodata\n"
+        ".balign 16\n"
+        ".global znn_yuki_backend_start\n"
+        "znn_yuki_backend_start:\n"
+        f'.incbin "{escaped}"\n'
+        ".global znn_yuki_backend_end\n"
+        "znn_yuki_backend_end:\n",
+        encoding="utf-8",
+    )
+    return assembly
+
+
 def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose):
     legacy = abi in znn.LEGACY_ANDROID_ABIS
     build_ndk = legacy_ndk if legacy else ndk
@@ -221,6 +294,24 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
         *optimization_flags,
     ]
 
+    yuki_assembly = None
+    cmake, cmake_version_value = cmake_executable()
+    if abi in YUKILINKER_ABIS:
+        yuki_assembly = build_yukilinker_backend(
+            abi,
+            variant,
+            build_type,
+            optimization,
+            linker_flags,
+            build_ndk,
+            cxx_dir,
+            cmake,
+            cmake_version_value,
+            jobs,
+            ccache,
+            verbose,
+        )
+
     arguments = [
         "-S",
         str(ROOT / "loader" / "src"),
@@ -246,6 +337,8 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
         f"-DZNN_CARGO_JOBS={jobs}",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
     ]
+    if yuki_assembly is not None:
+        arguments.append(f"-DZNN_YUKI_HELPER_ASM={yuki_assembly}")
     if not legacy:
         arguments.append(f"-Dcxx_DIR={cxx_dir}")
     ninja_name = "ninja.exe" if os.name == "nt" else "ninja"
