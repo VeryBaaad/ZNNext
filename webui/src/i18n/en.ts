@@ -37,6 +37,9 @@ export const en: Record<string, string> = {
   "config.pluginUpdates": "Check plugin updates",
   "config.pluginUpdates.true": "Enabled",
   "config.pluginUpdates.false": "Disabled",
+  "config.chainInlineHook": "Chained Inline Hook (Experimental)",
+  "config.chainInlineHook.true": "Enabled",
+  "config.chainInlineHook.false": "Disabled",
   "refresh.section.plugins": "the plugin list",
 
   "topbar.themeLabel": "Theme",

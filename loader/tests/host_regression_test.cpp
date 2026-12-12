@@ -105,8 +105,8 @@ void testProductionPlanAndBackendAbi() {
   using znn::ipc::PlanString;
 
   EXPECT_EQ(znn::ipc::kPlanMagic, 0x5A4E4E31u);
-  EXPECT_EQ(znn::ipc::kPlanVersion, 4u);
-  EXPECT_EQ(znn::ipc::kPlanHeaderSize, 96u);
+  EXPECT_EQ(znn::ipc::kPlanVersion, 5u);
+  EXPECT_EQ(znn::ipc::kPlanHeaderSize, 100u);
   EXPECT_EQ(znn::ipc::kPlanModuleSize, 20u);
   EXPECT_EQ(znn::ipc::kCompanionTokenBytes, 16u);
 
@@ -134,6 +134,7 @@ void testProductionPlanAndBackendAbi() {
   EXPECT_EQ(offsetof(Plan, plt_engine), 72u);
   EXPECT_EQ(offsetof(Plan, plt_fallback_engine), 80u);
   EXPECT_EQ(offsetof(Plan, debugdata), 88u);
+  EXPECT_EQ(offsetof(Plan, options), 96u);
 
   EXPECT_EQ(znn::hook::backend::kBackendAbiVersion, 4u);
   EXPECT_EQ(static_cast<uint32_t>(znn::hook::backend::kCapSupportsUnhook), 1u);

@@ -45,6 +45,7 @@ extern "C" __attribute__((visibility("default"))) void znn_loader_init(
          znn::process::exePath().c_str());
 
     znn::module::ensureCoreAtforkRegistered();
+    znn::hook::setInlineHookChainingEnabled(plan.allow_inline_chain);
     znn::config::resolveHookEngines(plan);
     znn::config::resolveDebugDataBackend(plan.debugdata);
 

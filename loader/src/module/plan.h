@@ -51,7 +51,8 @@ struct Plan {
         plt_fd(other.plt_fd),
         plt_fallback_fd(other.plt_fallback_fd),
         debugdata(std::move(other.debugdata)),
-        nonce(other.nonce) {
+        nonce(other.nonce),
+        allow_inline_chain(other.allow_inline_chain) {
     for (size_t i = 0; i < sizeof(token); ++i) token[i] = other.token[i];
     other.inline_fd = -1;
     other.inline_fallback_fd = -1;
@@ -73,6 +74,7 @@ struct Plan {
       plt_fallback_fd = other.plt_fallback_fd;
       debugdata = std::move(other.debugdata);
       nonce = other.nonce;
+      allow_inline_chain = other.allow_inline_chain;
       for (size_t i = 0; i < sizeof(token); ++i) token[i] = other.token[i];
       other.inline_fd = -1;
       other.inline_fallback_fd = -1;
@@ -112,6 +114,7 @@ struct Plan {
   std::string debugdata;
   uint32_t nonce = 0;
   uint8_t token[16] = {};
+  bool allow_inline_chain = false;
 };
 
 bool parsePlan(const void* raw, Plan& out);

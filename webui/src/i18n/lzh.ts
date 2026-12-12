@@ -36,6 +36,9 @@ export const lzh: Dictionary = {
   "config.pluginUpdates": "查插件之新",
   "config.pluginUpdates.true": "啟",
   "config.pluginUpdates.false": "閉",
+  "config.chainInlineHook": "鏈式中道截擊（試行）",
+  "config.chainInlineHook.true": "啟",
+  "config.chainInlineHook.false": "閉",
   "refresh.section.plugins": "插件名錄",
 
   "topbar.themeLabel": "體制",

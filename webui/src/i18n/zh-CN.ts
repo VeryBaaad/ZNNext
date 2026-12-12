@@ -36,6 +36,9 @@ export const zhCN: Dictionary = {
   "config.pluginUpdates": "检查插件更新",
   "config.pluginUpdates.true": "开启",
   "config.pluginUpdates.false": "关闭",
+  "config.chainInlineHook": "链式 Inline Hook (实验性)",
+  "config.chainInlineHook.true": "开启",
+  "config.chainInlineHook.false": "关闭",
   "refresh.section.plugins": "插件列表",
 
   "topbar.themeLabel": "主题",

@@ -106,6 +106,7 @@
     'disable-zn': 'disableZn',
     'hot-update': 'hotUpdate',
     'plugin-updates': 'pluginUpdates',
+    'chain-inline-hook': 'chainInlineHook',
   };
   var configuredKeys = new Set();
   var previousConfig = null;
@@ -121,6 +122,7 @@
     disableZn: { value: 'true', options: ['true', 'false'] },
     hotUpdate: { value: 'false', options: ['true', 'false'] },
     pluginUpdates: { value: params.get('plugin-updates') === 'false' ? 'false' : 'true', options: ['true', 'false'] },
+    chainInlineHook: { value: params.get('chain-inline-hook') === 'true' ? 'true' : 'false', options: ['true', 'false'] },
   };
 
   var plugins = params.get('plugins') === 'none' ? [] : [
@@ -512,6 +514,7 @@
           'disable-zn': 'true',
           'hot-update': 'false',
           'plugin-updates': 'false',
+          'chain-inline-hook': 'false',
         }), true);
       case 'config-undo': {
         if (operands.length !== 0) throw new Error('usage: znnd --ctl config-undo');
@@ -527,7 +530,7 @@
         var entry = key ? state.config[key] : null;
         if (!entry) {
           throw new Error(
-            'usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates> <value>',
+            'usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>',
           );
         }
         if (entry.options.indexOf(value) < 0) {

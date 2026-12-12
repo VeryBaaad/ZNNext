@@ -26,6 +26,8 @@ test('preview selects and updates only the requested repository, ABI and library
   assert.equal(plugins.length, 5);
   assert.equal(plugins[3].license, "GPLv3");
   assert.equal((await ctl('znnd --ctl config')).pluginUpdates.value, 'true');
+  assert.equal((await ctl('znnd --ctl config')).chainInlineHook.value, 'false');
+  assert.equal((await ctl("znnd --ctl config-set chain-inline-hook 'true'")).chainInlineHook.value, 'true');
   assert.equal((await ctl("znnd --ctl config-set plugin-updates 'false'")).pluginUpdates.value, 'false');
   const update = JSON.parse(await (await window.fetch(plugins[0].updateUrl)).text());
   assert.equal(update.versionCode, 25);

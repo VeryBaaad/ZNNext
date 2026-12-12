@@ -35,6 +35,9 @@ void configureHookEngines(const std::string& inline_engine, int inline_fd,
                           int plt_fd, const std::string& plt_fallback,
                           int plt_fallback_fd);
 
+void setInlineHookChainingEnabled(bool enabled);
+bool inlineHookChainingEnabled();
+
 void releaseUnusedStagedFds();
 void engineAtforkPrepare();
 void engineAtforkParent();

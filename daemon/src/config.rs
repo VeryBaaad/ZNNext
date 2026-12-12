@@ -49,6 +49,9 @@ pub const DISABLE_ZN_FALSE: &str = "false";
 pub const HOT_UPDATE_TRUE: &str = "true";
 pub const HOT_UPDATE_FALSE: &str = "false";
 
+pub const CHAIN_INLINE_HOOK_TRUE: &str = "true";
+pub const CHAIN_INLINE_HOOK_FALSE: &str = "false";
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct HookConfig {
@@ -66,6 +69,8 @@ pub struct HookConfig {
     pub hot_update: String,
     #[serde(default = "plugin_updates_default")]
     pub plugin_updates: String,
+    #[serde(default = "chain_inline_hook_default")]
+    pub chain_inline_hook: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -92,6 +97,8 @@ pub struct HookConfigReport {
     hot_update: HookOption,
     #[serde(rename = "pluginUpdates")]
     plugin_updates: HookOption,
+    #[serde(rename = "chainInlineHook")]
+    chain_inline_hook: HookOption,
 }
 
 pub(crate) fn inline_hook_options_for(abi: &str) -> Vec<String> {
@@ -155,8 +162,18 @@ pub fn plugin_updates_options() -> Vec<String> {
     hot_update_options()
 }
 
+pub fn chain_inline_hook_options() -> Vec<String> {
+    [CHAIN_INLINE_HOOK_TRUE, CHAIN_INLINE_HOOK_FALSE]
+        .map(str::to_owned)
+        .to_vec()
+}
+
 fn plugin_updates_default() -> String {
     "false".to_owned()
+}
+
+fn chain_inline_hook_default() -> String {
+    CHAIN_INLINE_HOOK_FALSE.to_owned()
 }
 
 pub fn option_in(options: &[String], value: &str) -> bool {
@@ -182,6 +199,7 @@ impl HookConfig {
             "disable-zn" => Some(disable_zn_options()),
             "hot-update" => Some(hot_update_options()),
             "plugin-updates" => Some(plugin_updates_options()),
+            "chain-inline-hook" => Some(chain_inline_hook_options()),
             _ => None,
         }
     }
@@ -197,6 +215,7 @@ impl HookConfig {
             "disable-zn" => self.disable_zn = value.to_owned(),
             "hot-update" => self.hot_update = value.to_owned(),
             "plugin-updates" => self.plugin_updates = value.to_owned(),
+            "chain-inline-hook" => self.chain_inline_hook = value.to_owned(),
             _ => {}
         }
     }
@@ -257,6 +276,10 @@ impl HookConfig {
             plugin_updates: HookOption {
                 value: self.plugin_updates.clone(),
                 options: plugin_updates_options(),
+            },
+            chain_inline_hook: HookOption {
+                value: self.chain_inline_hook.clone(),
+                options: chain_inline_hook_options(),
             },
         }
     }
@@ -322,6 +345,7 @@ fn effective_from(stored: Option<StoredConfig>) -> HookConfig {
         disable_zn: DISABLE_ZN_TRUE.to_owned(),
         hot_update: HOT_UPDATE_FALSE.to_owned(),
         plugin_updates: plugin_updates_default(),
+        chain_inline_hook: chain_inline_hook_default(),
     };
 
     let Some(stored) = stored else {
@@ -358,6 +382,9 @@ fn effective_from(stored: Option<StoredConfig>) -> HookConfig {
     if option_in(&plugin_updates_options(), &stored.plugin_updates) {
         config.plugin_updates = stored.plugin_updates;
     }
+    if option_in(&chain_inline_hook_options(), &stored.chain_inline_hook) {
+        config.chain_inline_hook = stored.chain_inline_hook;
+    }
     config
 }
 
@@ -379,8 +406,13 @@ fn file_contents(config: &HookConfig) -> String {
         contents.push_str(&format!("plt_hook32={value}\n"));
     }
     contents.push_str(&format!(
-        "mode={}\ndebugdata={}\ndisable_zn={}\nhot_update={}\nplugin_updates={}\n",
-        config.mode, config.debugdata, config.disable_zn, config.hot_update, config.plugin_updates
+        "mode={}\ndebugdata={}\ndisable_zn={}\nhot_update={}\nplugin_updates={}\nchain_inline_hook={}\n",
+        config.mode,
+        config.debugdata,
+        config.disable_zn,
+        config.hot_update,
+        config.plugin_updates,
+        config.chain_inline_hook
     ));
     contents
 }
@@ -395,6 +427,7 @@ struct StoredConfig {
     disable_zn: String,
     hot_update: String,
     plugin_updates: String,
+    chain_inline_hook: String,
 }
 
 fn read_file() -> io::Result<StoredConfig> {
@@ -412,6 +445,7 @@ fn parse_file(contents: &str) -> StoredConfig {
         disable_zn: String::new(),
         hot_update: String::new(),
         plugin_updates: String::new(),
+        chain_inline_hook: String::new(),
     };
 
     for line in contents.lines() {
@@ -435,6 +469,7 @@ fn parse_file(contents: &str) -> StoredConfig {
             "disable_zn" => stored.disable_zn = value.to_owned(),
             "hot_update" => stored.hot_update = value.to_owned(),
             "plugin_updates" => stored.plugin_updates = value.to_owned(),
+            "chain_inline_hook" => stored.chain_inline_hook = value.to_owned(),
             _ => {}
         }
     }
@@ -457,6 +492,7 @@ mod tests {
             disable_zn: DISABLE_ZN_TRUE.to_owned(),
             hot_update: HOT_UPDATE_FALSE.to_owned(),
             plugin_updates: plugin_updates_default(),
+            chain_inline_hook: chain_inline_hook_default(),
         };
 
         assert_eq!(
@@ -483,6 +519,20 @@ mod tests {
         assert_eq!(older.plugin_updates, "false");
         let diff = crate::config_diff::compare(older, &config, HookConfig::stored_options).unwrap();
         assert!(diff.changes.contains_key("plugin-updates"));
+    }
+
+    #[test]
+    fn chained_inline_hook_defaults_off_and_round_trips() {
+        let mut config = defaults();
+        assert_eq!(config.chain_inline_hook, CHAIN_INLINE_HOOK_FALSE);
+        assert_eq!(
+            HookConfig::options("chain-inline-hook"),
+            Some(chain_inline_hook_options())
+        );
+        config.set("chain-inline-hook", CHAIN_INLINE_HOOK_TRUE);
+        assert_eq!(config.report().chain_inline_hook.value, "true");
+        let persisted = effective_from(Some(parse_file(&file_contents(&config))));
+        assert_eq!(persisted.chain_inline_hook, CHAIN_INLINE_HOOK_TRUE);
     }
 
     #[test]

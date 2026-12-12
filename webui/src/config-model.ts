@@ -52,6 +52,12 @@ export const HOOK_ROWS: HookRow[] = [
     toggle: true,
   },
   {
+    kind: "chain-inline-hook",
+    field: "chainInlineHook",
+    labelKey: "config.chainInlineHook",
+    toggle: true,
+  },
+  {
     kind: "disable-zn",
     field: "disableZn",
     labelKey: "config.disableZn",
@@ -90,6 +96,7 @@ export function hookOptionLabel(
   if (kind === "hot-update") return t(`config.hotUpdate.${id}`);
   if (id === "disable") return t("config.disable");
   if (kind === "plugin-updates") return t(`config.pluginUpdates.${id}`);
+  if (kind === "chain-inline-hook") return t(`config.chainInlineHook.${id}`);
   return pluginOptionLabel(kind, id, plugins, system?.abi, system?.abilist);
 }
 

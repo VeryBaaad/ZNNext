@@ -23,11 +23,12 @@ use std::fmt::Write as _;
 use std::io::Read;
 
 pub const PLAN_MAGIC: u32 = 0x5A4E_4E31; //"ZNN1"
-pub const PLAN_VERSION: u32 = 4;
+pub const PLAN_VERSION: u32 = 5;
+pub const PLAN_ALLOW_INLINE_CHAIN: u32 = 1 << 0;
 pub const MODULE_COMPANION: u32 = 1 << 0;
 pub const MAX_MODULES: usize = 32;
 pub const MAX_BYTES: usize = 32 * 1024;
-pub const HEADER_SIZE: usize = 96;
+pub const HEADER_SIZE: usize = 100;
 pub const MODULE_SIZE: usize = 20;
 
 const CHANNEL_PREFIX: &str = "znn";
@@ -64,6 +65,7 @@ pub struct Plan {
     pub plt_fd: i32,
     pub plt_fallback_fd: i32,
     pub debugdata: String,
+    pub options: u32,
     pub nonce: u32,
     pub token: [u8; 16],
 }
@@ -124,6 +126,9 @@ pub fn fits_budget(
 impl Plan {
     pub fn encode(&self) -> Option<Vec<u8>> {
         if self.modules.len() > MAX_MODULES {
+            return None;
+        }
+        if self.options & !PLAN_ALLOW_INLINE_CHAIN != 0 {
             return None;
         }
         if self
@@ -188,6 +193,7 @@ impl Plan {
         push_string_ref(&mut out, plt);
         push_string_ref(&mut out, plt_fallback);
         push_string_ref(&mut out, debugdata);
+        push_u32(&mut out, self.options);
 
         for (module, path) in self.modules.iter().zip(paths) {
             let mut flags = 0u32;
@@ -287,6 +293,7 @@ mod tests {
             plt_fd: 10,
             plt_fallback_fd: 11,
             debugdata: "xz".to_owned(),
+            options: 0,
             nonce: 0x1234_5678,
             token: [0xAB; 16],
         };
@@ -364,6 +371,7 @@ mod tests {
             plt_fd: -1,
             plt_fallback_fd: -1,
             debugdata: String::new(),
+            options: 0,
             nonce: 1,
             token: [0; 16],
         };
@@ -386,6 +394,7 @@ mod tests {
             plt_fd: -1,
             plt_fallback_fd: -1,
             debugdata: "xz".to_owned(),
+            options: 0,
             nonce: 1,
             token: [0; 16],
         };

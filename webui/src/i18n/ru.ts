@@ -39,6 +39,9 @@ export const ru: Dictionary = {
   "config.pluginUpdates": "Проверять обновления плагинов",
   "config.pluginUpdates.true": "Включено",
   "config.pluginUpdates.false": "Выключено",
+  "config.chainInlineHook": "Цепочка Inline Hook (экспериментально)",
+  "config.chainInlineHook.true": "Включено",
+  "config.chainInlineHook.false": "Выключено",
   "refresh.section.plugins": "список плагинов",
 
   "topbar.themeLabel": "Тема оформления",

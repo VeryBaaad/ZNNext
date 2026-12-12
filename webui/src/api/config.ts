@@ -36,6 +36,7 @@ export interface HookConfig {
   disableZn: HookEngineEntry;
   hotUpdate: HookEngineEntry;
   pluginUpdates: HookEngineEntry;
+  chainInlineHook: HookEngineEntry;
 }
 
 export type HookKind =
@@ -69,6 +70,7 @@ interface LegacyHookConfig {
   disableZn?: HookEngineEntry;
   hotUpdate?: HookEngineEntry;
   pluginUpdates?: HookEngineEntry;
+  chainInlineHook?: HookEngineEntry;
 }
 
 const DEFAULT_DISABLE_ZN: HookEngineEntry = {
@@ -77,6 +79,11 @@ const DEFAULT_DISABLE_ZN: HookEngineEntry = {
 };
 
 const DEFAULT_HOT_UPDATE: HookEngineEntry = {
+  value: "false",
+  options: ["true", "false"],
+};
+
+const DEFAULT_CHAIN_INLINE_HOOK: HookEngineEntry = {
   value: "false",
   options: ["true", "false"],
 };
@@ -95,7 +102,9 @@ function isHookConfig(value: unknown): value is LegacyHookConfig {
     (config.disableZn === undefined || isHookEngineEntry(config.disableZn)) &&
     (config.hotUpdate === undefined || isHookEngineEntry(config.hotUpdate)) &&
     (config.pluginUpdates === undefined ||
-      isHookEngineEntry(config.pluginUpdates))
+      isHookEngineEntry(config.pluginUpdates)) &&
+    (config.chainInlineHook === undefined ||
+      isHookEngineEntry(config.chainInlineHook))
   );
 }
 
@@ -111,6 +120,7 @@ function parseHookConfig(raw: unknown): HookConfig {
     disableZn: raw.disableZn ?? DEFAULT_DISABLE_ZN,
     hotUpdate: raw.hotUpdate ?? DEFAULT_HOT_UPDATE,
     pluginUpdates: raw.pluginUpdates ?? DEFAULT_HOT_UPDATE,
+    chainInlineHook: raw.chainInlineHook ?? DEFAULT_CHAIN_INLINE_HOOK,
   };
 }
 

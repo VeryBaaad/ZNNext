@@ -146,6 +146,11 @@ bool parsePlan(const void* raw, Plan& out) {
   }
 
   out.nonce = header.nonce;
+  if ((header.options & ~ipc::kPlanAllowInlineChain) != 0) {
+    LOGE("boot plan: unsupported options %#x", header.options);
+    return false;
+  }
+  out.allow_inline_chain = (header.options & ipc::kPlanAllowInlineChain) != 0;
   memcpy(out.token, header.token, sizeof(out.token));
   out.inline_fd = header.inline_fd;
   out.inline_fallback_fd = header.inline_fallback_fd;

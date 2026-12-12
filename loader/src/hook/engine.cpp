@@ -21,6 +21,8 @@
 
 #include "hook/engine.h"
 
+#include <atomic>
+
 #include "hook/plugin_loader.h"
 
 namespace znn::hook {
@@ -73,6 +75,7 @@ PltSlot& pltSlot() {
 
 thread_local bool t_acquiring_inline = false;
 thread_local bool t_acquiring_plt = false;
+std::atomic<bool> g_inline_chaining_enabled{false};
 
 }  // namespace
 
@@ -92,6 +95,14 @@ void configureHookEngines(const std::string& inline_engine, int inline_fd,
   inlineSlot().configure(inline_engine, inline_fd, inline_fallback,
                          inline_fallback_fd);
   pltSlot().configure(plt_engine, plt_fd, plt_fallback, plt_fallback_fd);
+}
+
+void setInlineHookChainingEnabled(bool enabled) {
+  g_inline_chaining_enabled.store(enabled, std::memory_order_release);
+}
+
+bool inlineHookChainingEnabled() {
+  return g_inline_chaining_enabled.load(std::memory_order_acquire);
 }
 
 void releaseUnusedStagedFds() {

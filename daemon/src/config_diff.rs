@@ -98,6 +98,11 @@ pub fn compare(
             Some(current.plugin_updates),
             Some(proposed.plugin_updates.as_str()),
         ),
+        (
+            "chain-inline-hook",
+            Some(current.chain_inline_hook),
+            Some(proposed.chain_inline_hook.as_str()),
+        ),
     ];
     let mut changes = BTreeMap::new();
     for (key, from, to) in fields {
