@@ -108,9 +108,6 @@ void removeActiveOwner(std::vector<const void*>& owners, const void* owner) {
       return;
     }
   }
-  if (!owners.empty()) {
-    owners.pop_back();
-  }
 }
 
 void takeDeferredUnhooksNoThrow(HookSlotInfo& slot,
