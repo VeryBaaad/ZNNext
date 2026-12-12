@@ -20,7 +20,7 @@
  */
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::RawFd;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -360,7 +360,7 @@ pub fn write_to_target_fd(pid: Pid, fd: RawFd, data: &[u8]) -> bool {
     else {
         return false;
     };
-    file.write_all(data).is_ok()
+    file.write_all(data).is_ok() && file.seek(SeekFrom::Start(0)).is_ok()
 }
 
 #[cfg(test)]
