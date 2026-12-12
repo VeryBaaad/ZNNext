@@ -70,8 +70,15 @@ impl Library {
         let path = CString::new(path).ok();
         let handle = match &path {
             Some(path) => {
+                let mut flags = ANDROID_DLEXT_USE_LIBRARY_FD;
+                let sdk = crate::sys::prop::system_property("ro.build.version.sdk")
+                    .and_then(|value| value.parse::<i32>().ok())
+                    .unwrap_or(0);
+                if sdk >= 23 {
+                    flags |= ANDROID_DLEXT_FORCE_LOAD;
+                }
                 let extinfo = AndroidDlextinfo {
-                    flags: ANDROID_DLEXT_USE_LIBRARY_FD | ANDROID_DLEXT_FORCE_LOAD,
+                    flags,
                     reserved_addr: std::ptr::null_mut(),
                     reserved_size: 0,
                     relro_fd: -1,
