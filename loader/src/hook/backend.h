@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 #pragma once
@@ -29,6 +29,23 @@
 namespace znn::hook::backend {
 
 constexpr uint32_t kBackendAbiVersion = 4;
+constexpr uint32_t kPluginMetadataAbiVersion = 1;
+
+struct PluginMetadata {
+  uint32_t abi_version;
+  uint32_t struct_size;
+  uint64_t version_code;
+  const char* name;
+  const char* id;
+  const char* kind;
+  const char* android_abi;
+  const char* repository;
+  const char* update_url;
+  const char* license;
+};
+
+using PluginMetadataQueryFn = const PluginMetadata* (*)();
+constexpr char kPluginMetadataQuerySymbol[] = "znn_plugin_query";
 
 enum BackendCaps : uint32_t {
   kCapNone = 0,

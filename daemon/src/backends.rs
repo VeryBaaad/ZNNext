@@ -16,14 +16,14 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
 use std::process::{Command, Stdio};
 
-use crate::config::{inline_hook_options_for, plt_hook_options_for};
+use crate::plugins::valid_id;
 
 type Selection = BTreeMap<&'static str, String>;
 type Report = BTreeMap<String, Selection>;
@@ -41,12 +41,14 @@ fn selection(line: &str) -> Option<(&str, Selection)> {
     let mut selection = Selection::new();
     for field in backends.split(' ') {
         let (kind, value) = field.split_once('=')?;
-        let (key, choices) = match kind {
-            "inline" => ("inline", inline_hook_options_for(abi)),
-            "plt" => ("plt", plt_hook_options_for(abi)),
+        let key = match kind {
+            "inline" => "inline",
+            "plt" => "plt",
             _ => return None,
         };
-        if !choices.contains(&value) || selection.insert(key, value.to_owned()).is_some() {
+        if (value != "disable" && !valid_id(value))
+            || selection.insert(key, value.to_owned()).is_some()
+        {
             return None;
         }
     }
@@ -107,7 +109,7 @@ mod tests {
         let log = concat!(
             "hook engines: inline=dobby plt=lsplt\n",
             "hook engines: selected unknown inline=dobby\n",
-            "hook engines: selected mips plt=xhook\n",
+            "hook engines: selected mips plt=wrong-id\n",
             "hook engines: selected x86 inline=dobby plt=/private/path\n",
         );
         assert!(collect(log.as_bytes()).unwrap().is_empty());

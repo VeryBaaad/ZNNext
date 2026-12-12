@@ -17,7 +17,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import { M3eSnackbar } from "@m3e/web/snackbar";
@@ -25,12 +25,7 @@ import { computed, ref } from "vue";
 
 import type { HookConfig, HookEngineEntry, HookKind } from "../../api/config";
 import { useAppActions } from "../../composables/app-actions";
-import {
-  configRows,
-  UI_ROW_LABEL_KEY,
-  hookOptionLabel,
-  uiModeLabel,
-} from "../../config-model";
+import { configRows, UI_ROW_LABEL_KEY, uiModeLabel } from "../../config-model";
 import type { HookRow } from "../../config-model";
 import { t } from "../../i18n";
 import { UI_MODES, isUiMode, setUiMode, uiMode } from "../../ui-mode";
@@ -67,7 +62,7 @@ const rows = computed<ConfigRow[]>(() => {
     value: entry.value,
     options: entry.options.map((id) => ({
       id,
-      label: hookOptionLabel(row.kind, id),
+      label: actions.hookOptionLabel(row.kind, id),
     })),
     toggle: row.toggle,
   });

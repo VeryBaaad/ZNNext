@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 use std::path::{Path, PathBuf};
@@ -42,8 +42,7 @@ use crate::sys::Pid;
 use crate::sys::process;
 use crate::sys::signal;
 
-/// Name of the argument that carries the control command, which may consume up
-/// to three values: the command itself plus the two `config-set` operands.
+/// Name of the argument carrying the control command and its operands.
 const CTL_ARGUMENT: &str = "ctl";
 const COMPANION_HELPER_ARGUMENT: &str = "companion-helper";
 pub const COMPANION_HELPER_FLAG: &str = "--companion-helper";
@@ -59,9 +58,9 @@ const STOP_ATTEMPTS: u32 = 600;
 
 const START_TIMEOUT: Duration = Duration::from_secs(4);
 
-const USAGE: &str = "usage: znnd --ctl <status|system|modules|backends|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update> <value>|apply-zn [wait]|start|restart|rescan|exit>";
+const USAGE: &str = "usage: znnd --ctl <status|system|modules|backends|plugins|plugin-install <FILE> <REPOSITORY> <ABI> <LIB> <VERSION_CODE>|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates> <value>|apply-zn [wait]|start|restart|rescan|exit>";
 
-const CONFIG_SET_USAGE: &str = "usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update> <value>";
+const CONFIG_SET_USAGE: &str = "usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates> <value>";
 
 pub fn command() -> ClapCommand {
     ClapCommand::new("znnd")
@@ -77,17 +76,17 @@ pub fn command() -> ClapCommand {
             Arg::new(CTL_ARGUMENT)
                 .long(CTL_ARGUMENT)
                 .value_name(CTL_VALUE_NAME)
-                .num_args(1..=3)
+                .num_args(1..=6)
                 .conflicts_with(MODULE_DIR_ARGUMENT)
                 .help(
-                    "Control command: status, system, modules, backends (last selected hook backends by ABI), \
+                    "Control command: status, system, modules, plugins, plugin-install <FILE> <REPOSITORY> <ABI> <LIB> <VERSION_CODE>, backends (last selected hook backends by ABI), \
                        update-check (verify the staged hot update), \
                        safe-boot <status|arm|cancel|enable ID> \
                        (pause ZNNext module loading for the next boot, then enable modules individually), \
                        config, config-export, \
                        config-diff [JSON] and config-import [JSON] (default to stdin), \
                        config-reset (restore device defaults), config-undo (undo the last change), \
-                       config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update> \
+                       config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates> \
                        <value>, apply-zn [wait], start, restart, rescan or exit.",
                 ),
         )
@@ -128,6 +127,28 @@ pub fn ctl_main(arguments: &[String]) -> i32 {
         "start" => start_daemon(false),
         "restart" => start_daemon(true),
         "backends" if arguments.is_empty() => print_report(crate::backends::report()),
+        "plugins" if arguments.is_empty() => print_report(crate::plugins::scan()),
+        "plugin-install" => match arguments {
+            [source, repository, abi, lib, version_code] => match version_code.parse::<u64>() {
+                Ok(version_code) => print_report(crate::plugins::install::install(
+                    Path::new(source),
+                    repository,
+                    abi,
+                    lib,
+                    version_code,
+                )),
+                Err(_) => {
+                    eprintln!("plugin versionCode must be a positive integer");
+                    1
+                }
+            },
+            _ => {
+                eprintln!(
+                    "usage: znnd --ctl plugin-install <FILE> <REPOSITORY> <ABI> <LIB> <VERSION_CODE>"
+                );
+                1
+            }
+        },
         "update-check" if arguments.is_empty() => print_json(&crate::update::check::report()),
         "safe-boot" => print_report(crate::safe_boot::command(arguments)),
         "config" => print_json(&config::effective().report()),
@@ -541,4 +562,30 @@ fn print_json<T: Serialize + ?Sized>(value: &T) -> i32 {
 fn usage() -> i32 {
     eprintln!("{USAGE}");
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_install_accepts_every_expected_image_field() {
+        let arguments = [
+            "znnd",
+            "--ctl",
+            "plugin-install",
+            "/data/local/tmp/plugin.so",
+            "https://github.com/ZNNPlugins/plugin_dobby",
+            "arm64-v8a",
+            "libinline_dobby.so",
+            "42",
+        ];
+        let parsed = command().try_get_matches_from(arguments).unwrap();
+        assert_eq!(ctl_arguments(&parsed).unwrap(), arguments[2..]);
+        assert!(
+            command()
+                .try_get_matches_from(arguments.into_iter().chain(["extra"]))
+                .is_err()
+        );
+    }
 }

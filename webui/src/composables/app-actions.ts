@@ -16,16 +16,25 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import { inject, provide, type InjectionKey } from "vue";
 
 import type { HookKind } from "../api/config";
+import type { HookPlugin } from "../api/plugin-model";
 import type { AppData } from "./use-app-data";
 
 export interface AppActions {
   refresh: () => void;
+  plugins: AppData["plugins"];
+  pluginReleases: AppData["pluginReleases"];
+  pluginUpdateErrors: AppData["pluginUpdateErrors"];
+  checkingPluginUpdates: AppData["checkingPluginUpdates"];
+  retryPluginUpdate: AppData["retryPluginUpdate"];
+  updatingPlugin: AppData["updatingPlugin"];
+  updatePlugin: (plugin: HookPlugin) => Promise<void>;
+  hookOptionLabel: (kind: HookKind, id: string) => string;
   diagnosticSummary: () => string;
   sections: AppData["sections"];
   retrySection: AppData["retrySection"];

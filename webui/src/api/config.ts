@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import { apiBinary, execJson, shellQuote } from "./ksu";
@@ -35,6 +35,7 @@ export interface HookConfig {
   debugdata: HookEngineEntry;
   disableZn: HookEngineEntry;
   hotUpdate: HookEngineEntry;
+  pluginUpdates: HookEngineEntry;
 }
 
 export type HookKind =
@@ -45,7 +46,8 @@ export type HookKind =
   | "mode"
   | "debugdata"
   | "disable-zn"
-  | "hot-update";
+  | "hot-update"
+  | "plugin-updates";
 
 function isHookEngineEntry(value: unknown): value is HookEngineEntry {
   if (typeof value !== "object" || value === null) return false;
@@ -66,6 +68,7 @@ interface LegacyHookConfig {
   debugdata: HookEngineEntry;
   disableZn?: HookEngineEntry;
   hotUpdate?: HookEngineEntry;
+  pluginUpdates?: HookEngineEntry;
 }
 
 const DEFAULT_DISABLE_ZN: HookEngineEntry = {
@@ -90,7 +93,9 @@ function isHookConfig(value: unknown): value is LegacyHookConfig {
     isHookEngineEntry(config.mode) &&
     isHookEngineEntry(config.debugdata) &&
     (config.disableZn === undefined || isHookEngineEntry(config.disableZn)) &&
-    (config.hotUpdate === undefined || isHookEngineEntry(config.hotUpdate))
+    (config.hotUpdate === undefined || isHookEngineEntry(config.hotUpdate)) &&
+    (config.pluginUpdates === undefined ||
+      isHookEngineEntry(config.pluginUpdates))
   );
 }
 
@@ -105,6 +110,7 @@ function parseHookConfig(raw: unknown): HookConfig {
     debugdata: raw.debugdata,
     disableZn: raw.disableZn ?? DEFAULT_DISABLE_ZN,
     hotUpdate: raw.hotUpdate ?? DEFAULT_HOT_UPDATE,
+    pluginUpdates: raw.pluginUpdates ?? DEFAULT_HOT_UPDATE,
   };
 }
 

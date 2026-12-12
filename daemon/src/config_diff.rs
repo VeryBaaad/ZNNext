@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 use std::collections::BTreeMap;
@@ -58,7 +58,7 @@ pub fn read_snapshot(command: &str, arguments: &[String]) -> Result<HookConfig, 
 pub fn compare(
     current: HookConfig,
     proposed: &HookConfig,
-    options_for: fn(&str) -> Option<Vec<&'static str>>,
+    options_for: fn(&str) -> Option<Vec<String>>,
 ) -> Result<ConfigDiff, String> {
     let fields = [
         (
@@ -92,6 +92,11 @@ pub fn compare(
             "hot-update",
             Some(current.hot_update),
             Some(proposed.hot_update.as_str()),
+        ),
+        (
+            "plugin-updates",
+            Some(current.plugin_updates),
+            Some(proposed.plugin_updates.as_str()),
         ),
     ];
     let mut changes = BTreeMap::new();

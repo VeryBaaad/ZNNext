@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 declare const __ZNN_MODULE_ID__: string;
@@ -26,4 +26,4 @@ declare const __ZNN_COMMIT_HASH__: string;
 export const MODULE_ID: string = __ZNN_MODULE_ID__;
 export const MODULE_NAME: string = __ZNN_MODULE_NAME__;
 export const COMMIT_HASH: string = __ZNN_COMMIT_HASH__;
-export const GITHUB_URL: string = "https://github.com/Rouyashiki/ZNNext";
+export const GITHUB_URL: string = "https://github.com/VeryBaaad/ZNNext";

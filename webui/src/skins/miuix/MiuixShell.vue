@@ -17,7 +17,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import "miuix-vue/style.css";
@@ -35,6 +35,7 @@ import type { DaemonStatus } from "../../api/daemon";
 import type { ZnnModule } from "../../api/modules";
 import type { SystemInfo } from "../../api/system";
 import RefreshSection from "../../components/RefreshSection.vue";
+import PluginsCard from "../../components/PluginsCard.vue";
 import { materialSeed, materialSpec } from "../../color/material-color";
 import { themeScheme } from "../../theme";
 import MiuixAppBar from "./MiuixAppBar.vue";
@@ -106,6 +107,9 @@ onBeforeUnmount(clearMiuixMonet);
           </RefreshSection>
           <RefreshSection section="config">
             <MiuixConfigCard v-if="props.config" :config="props.config" />
+          </RefreshSection>
+          <RefreshSection section="plugins">
+            <PluginsCard />
           </RefreshSection>
           <RefreshSection section="modules">
             <MiuixModulesCard v-if="props.modules" :modules="props.modules" />

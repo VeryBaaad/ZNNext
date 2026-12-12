@@ -113,53 +113,6 @@ extract_znnd32() {
   rm -rf "$znnd32_stage"
 }
 
-extract_plugins() {
-  plugin_abi=$1
-  plugin_dest=$2
-  rm -rf "$plugin_dest"
-  mkdir -p "$plugin_dest" || abort_verify "Unable to create $plugin_dest"
-  case "$plugin_abi" in
-    mips | mips64) return 0 ;;
-  esac
-  plugin_stage="$TMPDIR/.plugins/$plugin_abi"
-  rm -rf "$plugin_stage"
-  mkdir -p "$plugin_stage" || abort_verify "Unable to create $plugin_stage"
-  unzip -o "$ZIPFILE" "lib/$plugin_abi/plugins/*" -d "$plugin_stage" >&2 ||
-    abort_verify "Unable to extract plugins for $plugin_abi"
-  reject_stage_symlinks "$plugin_stage" "lib/$plugin_abi/plugins"
-  plugin_src="$plugin_stage/lib/$plugin_abi/plugins"
-  [ -L "$plugin_stage/lib" ] && abort_verify "Symlink not allowed in lib/$plugin_abi/plugins"
-  [ -L "$plugin_stage/lib/$plugin_abi" ] && abort_verify "Symlink not allowed in lib/$plugin_abi/plugins"
-  [ -L "$plugin_src" ] && abort_verify "Symlink not allowed in lib/$plugin_abi/plugins"
-  [ -d "$plugin_src" ] || abort_verify "No hook plugins directory found for $plugin_abi"
-  for entry in "$plugin_src"/* "$plugin_src"/.*; do
-    [ -e "$entry" ] || [ -L "$entry" ] || continue
-    entry_name=$(basename "$entry")
-    [ "$entry_name" = "." ] || [ "$entry_name" = ".." ] && continue
-    [ -L "$entry" ] && abort_verify "Symlink not allowed in lib/$plugin_abi/plugins: $entry_name"
-    [ -f "$entry" ] || abort_verify "Unexpected entry in lib/$plugin_abi/plugins: $entry_name"
-    case "$entry_name" in
-      *.so | *.so.sha256) ;;
-      *) abort_verify "Unexpected file in lib/$plugin_abi/plugins: $entry_name" ;;
-    esac
-  done
-  found_plugin=false
-  for so_file in "$plugin_src"/*.so; do
-    [ -L "$so_file" ] && abort_verify "Symlink not allowed in lib/$plugin_abi/plugins: $(basename "$so_file")"
-    [ -f "$so_file" ] || continue
-    found_plugin=true
-    so_name=$(basename "$so_file")
-    hash_file="$so_file.sha256"
-    [ -L "$hash_file" ] && abort_verify "Symlink not allowed in lib/$plugin_abi/plugins: $so_name.sha256"
-    verify_sha256 "$so_file" "$hash_file" "lib/$plugin_abi/plugins/$so_name"
-    mv -f "$so_file" "$plugin_dest/$so_name" ||
-      abort_verify "Failed to install lib/$plugin_abi/plugins/$so_name"
-    ui_print "- Verified lib/$plugin_abi/plugins/$so_name" >&1
-  done
-  [ "$found_plugin" = true ] || abort_verify "No hook plugins found for $plugin_abi"
-  rm -rf "$plugin_stage"
-}
-
 extract "$ZIPFILE" 'customize.sh' "$TMPDIR/.vunzip"
 extract "$ZIPFILE" 'verify.sh' "$TMPDIR/.vunzip"
 extract "$ZIPFILE" 'sepolicy.rule' "$TMPDIR"
@@ -186,22 +139,21 @@ zip_has_file "$MACHIKADO" || abort_verify "Package does not support platform $AR
 extract "$ZIPFILE" "$MACHIKADO" "$MODPATH"
 mv "$MODPATH/$MACHIKADO" "$MODPATH/machikado" || abort_verify "Failed to install machikado"
 extract "$ZIPFILE" 'mazoku' "$MODPATH"
-: > "$MODPATH/skip_mount" || abort_verify "Failed to create skip_mount"
+: >"$MODPATH/skip_mount" || abort_verify "Failed to create skip_mount"
 
 mkdir -p "$MODPATH/bin" || abort_verify "Failed to create bin directory"
 mkdir -p "$MODPATH/lib" || abort_verify "Failed to create lib directory"
 mkdir -p "$MODPATH/lib64" || abort_verify "Failed to create lib64 directory"
+rm -rf "$MODPATH/lib/plugins" "$MODPATH/lib64/plugins"
 
 if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ]; then
   if [ "$IS64BIT" = "true" ]; then
     ui_print "- Extracting x64 libraries"
     extract "$ZIPFILE" 'lib/x86_64/libzn_loader.so' "$MODPATH/lib64" true
-    extract_plugins 'x86_64' "$MODPATH/lib64/plugins"
     extract "$ZIPFILE" 'bin/x86_64/znnd' "$MODPATH/bin" true
     if zip_has_file 'lib/x86/libzn_loader.so'; then
       ui_print "- Extracting x86 libraries"
       extract "$ZIPFILE" 'lib/x86/libzn_loader.so' "$MODPATH/lib" true
-      extract_plugins 'x86' "$MODPATH/lib/plugins"
     fi
     if zip_has_file 'bin/x86/znnd'; then
       extract_znnd32 'bin/x86/znnd'
@@ -209,21 +161,17 @@ if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ]; then
   else
     ui_print "- Extracting x86 libraries"
     extract "$ZIPFILE" 'lib/x86/libzn_loader.so' "$MODPATH/lib" true
-    extract_plugins 'x86' "$MODPATH/lib/plugins"
     extract "$ZIPFILE" 'lib/x86/libzn_loader.so' "$MODPATH/lib64" true
-    extract_plugins 'x86' "$MODPATH/lib64/plugins"
     extract "$ZIPFILE" 'bin/x86/znnd' "$MODPATH/bin" true
   fi
 elif [ "$ARCH" = "arm" ] || [ "$ARCH" = "arm64" ]; then
   if [ "$IS64BIT" = "true" ]; then
     ui_print "- Extracting arm64 libraries"
     extract "$ZIPFILE" 'lib/arm64-v8a/libzn_loader.so' "$MODPATH/lib64" true
-    extract_plugins 'arm64-v8a' "$MODPATH/lib64/plugins"
     extract "$ZIPFILE" 'bin/arm64-v8a/znnd' "$MODPATH/bin" true
     if zip_has_file 'lib/armeabi-v7a/libzn_loader.so'; then
       ui_print "- Extracting arm libraries"
       extract "$ZIPFILE" 'lib/armeabi-v7a/libzn_loader.so' "$MODPATH/lib" true
-      extract_plugins 'armeabi-v7a' "$MODPATH/lib/plugins"
     fi
     if zip_has_file 'bin/armeabi-v7a/znnd'; then
       extract_znnd32 'bin/armeabi-v7a/znnd'
@@ -231,36 +179,28 @@ elif [ "$ARCH" = "arm" ] || [ "$ARCH" = "arm64" ]; then
   else
     ui_print "- Extracting arm libraries"
     extract "$ZIPFILE" "lib/$ARM32_ABI/libzn_loader.so" "$MODPATH/lib" true
-    extract_plugins "$ARM32_ABI" "$MODPATH/lib/plugins"
     extract "$ZIPFILE" "lib/$ARM32_ABI/libzn_loader.so" "$MODPATH/lib64" true
-    extract_plugins "$ARM32_ABI" "$MODPATH/lib64/plugins"
     extract "$ZIPFILE" "bin/$ARM32_ABI/znnd" "$MODPATH/bin" true
   fi
 elif [ "$ARCH" = "riscv64" ]; then
   ui_print "- Extracting RISC-V libraries"
   extract "$ZIPFILE" 'lib/riscv64/libzn_loader.so' "$MODPATH/lib" true
-  extract_plugins 'riscv64' "$MODPATH/lib/plugins"
   extract "$ZIPFILE" 'lib/riscv64/libzn_loader.so' "$MODPATH/lib64" true
-  extract_plugins 'riscv64' "$MODPATH/lib64/plugins"
   extract "$ZIPFILE" 'bin/riscv64/znnd' "$MODPATH/bin" true
 elif [ "$ARCH" = "mips" ] || [ "$ARCH" = "mips64" ]; then
   ui_print "- Extracting MIPS libraries"
   if [ "$IS64BIT" = "true" ]; then
     extract "$ZIPFILE" 'lib/mips64/libzn_loader.so' "$MODPATH/lib64" true
-    extract_plugins 'mips64' "$MODPATH/lib64/plugins"
     extract "$ZIPFILE" 'bin/mips64/znnd' "$MODPATH/bin" true
     if zip_has_file "lib/$MIPS32_ABI/libzn_loader.so"; then
       extract "$ZIPFILE" "lib/$MIPS32_ABI/libzn_loader.so" "$MODPATH/lib" true
-      extract_plugins "$MIPS32_ABI" "$MODPATH/lib/plugins"
     fi
     if zip_has_file "bin/$MIPS32_ABI/znnd"; then
       extract_znnd32 "bin/$MIPS32_ABI/znnd"
     fi
   else
     extract "$ZIPFILE" 'lib/mips/libzn_loader.so' "$MODPATH/lib" true
-    extract_plugins 'mips' "$MODPATH/lib/plugins"
     extract "$ZIPFILE" 'lib/mips/libzn_loader.so' "$MODPATH/lib64" true
-    extract_plugins 'mips' "$MODPATH/lib64/plugins"
     extract "$ZIPFILE" 'bin/mips/znnd' "$MODPATH/bin" true
   fi
 fi
@@ -317,6 +257,10 @@ set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
 set_perm_recursive "$MODPATH/lib" 0 0 0755 0644 u:object_r:system_lib_file:s0
 set_perm_recursive "$MODPATH/lib64" 0 0 0755 0644 u:object_r:system_lib_file:s0
 chmod 0755 "$MODPATH"/*.sh 2>/dev/null || true
+
+extract "$ZIPFILE" 'default-plugins.sh' "$TMPDIR/.vunzip"
+. "$TMPDIR/.vunzip/default-plugins.sh"
+install_default_plugins || ui_print "! Default plugin installation failed; install plugins manually"
 
 ui_print "- "
 ui_print "! This module is not a Zygisk implementation, "

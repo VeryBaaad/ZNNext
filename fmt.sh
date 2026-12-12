@@ -46,8 +46,6 @@ fi
 (cd "$ROOT_DIR/.github/scripts/mazoku-devkey" && cargo fmt)
 (cd "$ROOT_DIR/daemon" && cargo fmt)
 (cd "$ROOT_DIR/module/sign" && cargo fmt)
-(cd "$ROOT_DIR/loader/src/external/srx_hook" && cargo fmt)
-(cd "$ROOT_DIR/loader/src/external/srx_inline_hook" && cargo fmt)
 
 format_cpp_in \
   "$ROOT_DIR/loader" \

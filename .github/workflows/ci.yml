@@ -30,6 +30,7 @@ jobs:
           python3 -m unittest discover -s loader/tests -p "test_*.py" -v
           c++ -std=c++20 -O2 -Wall -Wextra -pthread -Iloader/src -Iloader/src/include loader/tests/host_regression_test.cpp -o /tmp/znn_host_regression_test
           /tmp/znn_host_regression_test
+          bash loader/tests/run-plugin-contract-tests.sh
           cargo test --locked --manifest-path daemon/Cargo.toml
           cargo test --locked --manifest-path module/sign/Cargo.toml
           cargo test --locked --manifest-path .github/scripts/mazoku-devkey/Cargo.toml
@@ -56,7 +57,6 @@ jobs:
           path: stage.tar
           retention-days: 1
           if-no-files-found: error
-
   loader:
     name: Loader (${{ matrix.abi }}, ${{ matrix.variant }})
     runs-on: ubuntu-latest
@@ -66,16 +66,6 @@ jobs:
         abi: [arm64-v8a, armeabi-v7a, x86_64, x86, riscv64]
         variant: [release, debug]
         include:
-          - abi: arm64-v8a
-            rust_target: aarch64-linux-android
-          - abi: armeabi-v7a
-            rust_target: ""
-          - abi: x86_64
-            rust_target: x86_64-linux-android
-          - abi: x86
-            rust_target: ""
-          - abi: riscv64
-            rust_target: ""
           - variant: release
             task: assembleRelease
           - variant: debug
@@ -88,17 +78,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: "recursive"
-      - name: Setup Rust toolchain
-        if: matrix.rust_target != ''
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: nightly
-          targets: ${{ matrix.rust_target }}
-      - name: Install cargo-ndk
-        if: matrix.rust_target != ''
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
@@ -113,9 +92,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            .build/frida-gum-deps
             loader/build/deps
-          key: loader-deps-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('build.py', 'loader/src/external/frida-gum/src/meson.build') }}
+          key: loader-deps-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('build.py', 'loader/build.py') }}
           restore-keys: |
             loader-deps-${{ runner.os }}-${{ matrix.abi }}-
       - name: Set up ccache
@@ -126,7 +104,7 @@ jobs:
           restore-keys: |
             loader-${{ runner.os }}-${{ matrix.abi }}-
           save: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Build loader and plugins
+      - name: Build loader
         run: python3 build.py ${{ matrix.task }} --components loader --abis ${{ matrix.abi }} --opt perf --split-debug-symbols
       - name: Pack loader stage
         run: |
@@ -140,7 +118,6 @@ jobs:
           path: stage.tar
           retention-days: 1
           if-no-files-found: error
-
   devkey:
     name: Ephemeral Devkey
     runs-on: ubuntu-latest
@@ -182,7 +159,6 @@ jobs:
           path: devkey.tar
           retention-days: 1
           if-no-files-found: error
-
   daemon:
     name: Daemon (${{ matrix.abi }})
     needs: [devkey]
@@ -276,7 +252,6 @@ jobs:
           path: stage.tar
           retention-days: 1
           if-no-files-found: error
-
   build:
     name: Package & Verify
     needs: [common, loader, daemon, devkey]

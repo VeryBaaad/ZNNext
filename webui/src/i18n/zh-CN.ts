@@ -16,12 +16,28 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import type { Dictionary } from "./en";
 
 export const zhCN: Dictionary = {
+  "plugins.curlMissing": "设备缺少 curl，可手动安装插件包。",
+
+  "plugins.checkFailed": "插件更新检查失败。",
+
+  "plugins.title": "插件",
+  "plugins.empty": "尚未安装 Hook 引擎插件。",
+  "plugins.update": "更新",
+  "plugins.updating": "更新中…",
+  "plugins.updateLabel": "将 {name} 更新到 {version}",
+  "plugins.updated": "插件已更新，新进程将使用安装后的版本。",
+  "plugins.updateFailed": "插件更新失败，请检查网络连接和插件包后重试。",
+  "config.pluginUpdates": "检查插件更新",
+  "config.pluginUpdates.true": "开启",
+  "config.pluginUpdates.false": "关闭",
+  "refresh.section.plugins": "插件列表",
+
   "topbar.themeLabel": "主题",
   "topbar.langLabel": "语言",
 

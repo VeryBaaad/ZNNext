@@ -17,7 +17,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import { refAutoReset } from "@vueuse/core";
@@ -26,12 +26,7 @@ import { computed, ref } from "vue";
 
 import type { HookConfig, HookEngineEntry, HookKind } from "../../api/config";
 import { useAppActions } from "../../composables/app-actions";
-import {
-  configRows,
-  UI_ROW_LABEL_KEY,
-  hookOptionLabel,
-  uiModeLabel,
-} from "../../config-model";
+import { configRows, UI_ROW_LABEL_KEY, uiModeLabel } from "../../config-model";
 import type { HookRow } from "../../config-model";
 import { t } from "../../i18n";
 import { UI_MODES, isUiMode, setUiMode, uiMode } from "../../ui-mode";
@@ -78,7 +73,7 @@ const rows = computed<ConfigRow[]>(() => {
 
 function optionLabel(row: ConfigRow, id: string): string {
   if (row.kind === "ui") return uiModeLabel(id);
-  return hookOptionLabel(row.kind as HookKind, id);
+  return actions.hookOptionLabel(row.kind as HookKind, id);
 }
 
 function pickerLabel(id: string): string {

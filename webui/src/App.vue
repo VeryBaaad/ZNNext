@@ -17,14 +17,14 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import { computed, defineAsyncComponent, onMounted, type Component } from "vue";
 
 import { provideAppActions } from "./composables/app-actions";
 import { useAppData } from "./composables/use-app-data";
-import { modeSaveMessage } from "./config-model";
+import { hookOptionLabel, modeSaveMessage } from "./config-model";
 import { applyLocale, t } from "./i18n";
 import { initTheme } from "./theme";
 import { initUiMode, uiMode, type UiMode } from "./ui-mode";
@@ -54,6 +54,15 @@ const {
 } = data;
 
 provideAppActions({
+  plugins: data.plugins,
+  pluginReleases: data.pluginReleases,
+  pluginUpdateErrors: data.pluginUpdateErrors,
+  checkingPluginUpdates: data.checkingPluginUpdates,
+  retryPluginUpdate: data.retryPluginUpdate,
+  updatingPlugin: data.updatingPlugin,
+  updatePlugin: data.updatePlugin,
+  hookOptionLabel: (kind, id) =>
+    hookOptionLabel(kind, id, data.plugins.value ?? [], system.value),
   refresh: () => {
     void load();
   },

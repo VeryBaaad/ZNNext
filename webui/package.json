@@ -9,6 +9,7 @@
     "mock:miuix-inactive": "vite --open \"/?ui=miuix&status=inactive&locale=zh-CN\"",
     "build": "vue-tsc --noEmit && vite build",
     "type-check": "vue-tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -17,6 +17,7 @@ ui_print() { printf '%s\n' "$*"; }
 abort() { ui_print "$*" >&2; exit 1; }
 grep_prop() { sed -n "s/^$1=//p" "$2"; }
 getprop() { [ "$1" = ro.product.cpu.abilist ] && echo arm64-v8a,armeabi-v7a; }
+curl() { return 1; }
 unzip() { bsdunzip "$@"; }
 sha256sum() {
   if [ "$1" = -c ] && [ "$2" = -s ]; then
@@ -80,15 +81,13 @@ check_install() {
   test "$(stat -c '%s' "$2/mazoku")" -eq 96
   test "$(stat -c '%s' "$2/machikado")" -eq 96
   check_member "$1" lib/arm64-v8a/libzn_loader.so "$2/lib64/libzn_loader.so"
-  check_member "$1" lib/arm64-v8a/plugins/libzn_inline_dobby.so "$2/lib64/plugins/libzn_inline_dobby.so"
-  check_member "$1" lib/arm64-v8a/plugins/libzn_plt_yukiplt.so "$2/lib64/plugins/libzn_plt_yukiplt.so"
   if zip_has_member "$1" lib/armeabi-v7a/libzn_loader.so; then
     check_member "$1" lib/armeabi-v7a/libzn_loader.so "$2/lib/libzn_loader.so"
-    check_member "$1" lib/armeabi-v7a/plugins/libzn_inline_dobby.so "$2/lib/plugins/libzn_inline_dobby.so"
-    check_member "$1" lib/armeabi-v7a/plugins/libzn_plt_yukiplt.so "$2/lib/plugins/libzn_plt_yukiplt.so"
   fi
   check_member "$1" webroot/index.html "$2/webroot/index.html"
   test -z "$(find "$2" -type l)"
+  test ! -e "$2/lib/plugins"
+  test ! -e "$2/lib64/plugins"
 }
 
 install_zip /initial.zip
@@ -98,6 +97,9 @@ check_install /initial.zip "$active"
 mkdir -p "$(dirname "$config")"
 printf 'mode=proc\nhot_update=true\n' >/tmp/expected-config
 cp /tmp/expected-config "$config"
+mkdir -p /data/adb/zygisknextsu/plugins/arm64-v8a
+printf 'external-plugin-must-survive\n' >/data/adb/zygisknextsu/plugins/arm64-v8a/keep.so
+
 
 cp /upgrade.zip /tmp/damaged.zip
 printf 'damaged\n' >bugreport.sh
@@ -110,17 +112,9 @@ cmp /tmp/expected-config "$config"
 check_install /initial.zip "$active"
 rm -rf "$staged"
 
-cp /upgrade.zip /tmp/damaged-plugin.zip
-mkdir -p lib/arm64-v8a/plugins
-printf 'damaged\n' >lib/arm64-v8a/plugins/libzn_plt_yukiplt.so
-7z a -tzip -bso0 /tmp/damaged-plugin.zip lib/arm64-v8a/plugins/libzn_plt_yukiplt.so
-if install_zip /tmp/damaged-plugin.zip >/tmp/rejected-plugin.log 2>&1; then
-  abort "installer accepted an archive with a damaged hook plugin"
-fi
-grep -F 'Failed to verify lib/arm64-v8a/plugins/libzn_plt_yukiplt.so' /tmp/rejected-plugin.log
-cmp /tmp/expected-config "$config"
-check_install /initial.zip "$active"
-rm -rf "$staged" lib
+test ! -e "$active/lib/plugins"
+test ! -e "$active/lib64/plugins"
+grep -Fx external-plugin-must-survive /data/adb/zygisknextsu/plugins/arm64-v8a/keep.so
 
 if zip_has_member /upgrade.zip lib/armeabi-v7a/libzn_loader.so.sha256; then
   cp /upgrade.zip /tmp/missing-sha.zip

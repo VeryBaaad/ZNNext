@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 (function () {
@@ -75,7 +75,7 @@
 
   var latency = Number(params.get('slow') || 120);
   var failures = (params.get('fail') || '').split(',').filter(Boolean);
-  var readCounts = { status: 0, system: 0, modules: 0, config: 0, logs: 0, history: 0, backends: 0, bugreport: 0 };
+  var readCounts = { status: 0, system: 0, modules: 0, config: 0, plugins: 0, logs: 0, history: 0, backends: 0, bugreport: 0 };
   var moduleDir = '/data/adb/modules/zygisknextsu';
   var logcatCommand = "set -o pipefail; /system/bin/logcat -b main -d -v brief znndaemon:I '*:S' | /system/bin/tail -n 100";
   var historyCommand = "set -o pipefail; /system/bin/logcat -b main -d -v time ZNNextLoad:I '*:S' | /system/bin/tail -n 50";
@@ -105,20 +105,55 @@
     debugdata: 'debugdata',
     'disable-zn': 'disableZn',
     'hot-update': 'hotUpdate',
+    'plugin-updates': 'pluginUpdates',
   };
   var configuredKeys = new Set();
   var previousConfig = null;
   var statusOverride = params.get('status');
 
   var config = {
-    inlineHook: { value: 'dobby', options: ['dobby', 'shadowhook', 'and64inlinehook', 'frida-gum', 'rv64hook', 'hookzz', 'urhook', 'whale', 'baaadhook', 'yukiihook', 'sandhook', 'srxinlinehook', 'disable'] },
-    inlineHook32: { value: 'dobby', options: ['dobby', 'shadowhook', 'frida-gum', 'hookzz', 'whale', 'baaadhook', 'sandhook', 'disable'] },
-    pltHook: { value: 'lsplt', options: ['lsplt', 'plti', 'bytehook', 'xhook', 'plthook', 'urhook', 'baaadhook', 'yukiplt', 'profilo', 'srxhook', 'disable'] },
-    pltHook32: { value: 'lsplt', options: ['lsplt', 'plti', 'bytehook', 'xhook', 'plthook', 'baaadhook', 'yukiplt', 'profilo', 'disable'] },
+    inlineHook: { value: 'dobby', options: ['dobby', 'shadowhook', 'disable'] },
+    inlineHook32: { value: 'dobby', options: ['dobby', 'disable'] },
+    pltHook: { value: 'lsplt', options: ['lsplt', 'disable'] },
+    pltHook32: { value: 'lsplt', options: ['lsplt', 'disable'] },
     mode: { value: statusOverride === 'fallback' ? 'kernel' : 'proc', options: ['auto', 'kernel', 'ptrace', 'proc', 'late'] },
     debugdata: { value: 'lzma', options: ['lzma', 'xz', 'libarchive'] },
     disableZn: { value: 'true', options: ['true', 'false'] },
     hotUpdate: { value: 'false', options: ['true', 'false'] },
+    pluginUpdates: { value: params.get('plugin-updates') === 'false' ? 'false' : 'true', options: ['true', 'false'] },
+  };
+
+  var plugins = params.get('plugins') === 'none' ? [] : [
+    { id: 'dobby', kind: 'inline', abi: 'arm64-v8a', lib: 'libinline_dobby.so', name: 'Dobby', license: 'Apache License 2.0', versionCode: 24, repository: 'https://example.com/plugin_dobby.git', updateUrl: 'https://plugin-preview.invalid/dobby.json' },
+    { id: 'dobby', kind: 'inline', abi: 'armeabi-v7a', lib: 'libinline_dobby.so', name: 'Dobby', license: 'Apache License 2.0', versionCode: 24, repository: 'https://example.com/plugin_dobby.git', updateUrl: 'https://plugin-preview.invalid/dobby.json' },
+    { id: 'shadowhook', kind: 'inline', abi: 'arm64-v8a', lib: 'libinline_shadowhook.so', name: 'ShadowHook', license: 'MIT', versionCode: 13, repository: 'https://example.com/plugin_shadowhook' },
+    { id: 'lsplt', kind: 'plt', abi: 'arm64-v8a', lib: 'libplt_lsplt.so', name: 'LSPlt', license: 'GPLv3', versionCode: 18, repository: 'https://example.com/plugin_lsplt.git', updateUrl: 'https://plugin-preview.invalid/lsplt.json' },
+    { id: 'lsplt', kind: 'plt', abi: 'armeabi-v7a', lib: 'libplt_lsplt.so', name: 'LSPlt', license: 'GPLv3', versionCode: 18, repository: 'https://example.com/plugin_lsplt.git', updateUrl: 'https://plugin-preview.invalid/lsplt.json' },
+  ];
+  if (plugins.length === 0) {
+    ['inlineHook', 'inlineHook32', 'pltHook', 'pltHook32'].forEach(function (key) {
+      config[key] = { value: 'disable', options: ['disable'] };
+    });
+  }
+  function pluginRelease(id) {
+    var kind = id === 'dobby' ? 'inline' : 'plt';
+    var versionCode = id === 'dobby' ? 25 : 18;
+    var libUrl = {};
+    ['arm64-v8a', 'armeabi-v7a'].forEach(function (abi) {
+      libUrl[abi] = {};
+      libUrl[abi][kind] = 'https://plugin-preview.invalid/lib' + kind + '_' + id + '-' + abi + '.so';
+    });
+    return { version: String(versionCode), versionCode: versionCode, libUrl: libUrl, changelog: 'https://plugin-preview.invalid/changelog.md' };
+  }
+  var originalFetch = window.fetch.bind(window);
+  window.fetch = function (input, options) {
+    var url = String(input);
+    if (!url.startsWith('https://plugin-preview.invalid/')) return originalFetch(input, options);
+    if (params.get('plugin-fetch') === 'cors' || failures.indexOf('plugin-update') >= 0) return Promise.reject(new Error('stub: update request failed'));
+    return Promise.resolve({
+      ok: true, status: 200, url: url,
+      text: function () { return Promise.resolve(JSON.stringify(pluginRelease(url.includes('dobby') ? 'dobby' : 'lsplt'))); },
+    });
   };
 
   var modules = [
@@ -438,6 +473,24 @@
         }
         return update;
       }
+      case 'plugin-update': {
+        return pluginRelease(operands[0]);
+      }
+      case 'plugins':
+        return plugins;
+      case 'plugin-install': {
+        if (operands.length !== 5) throw new Error('usage: znnd --ctl plugin-install <FILE> <REPOSITORY> <ABI> <LIB> <VERSION_CODE>');
+        var repository = operands[1];
+        var installed = plugins.find(function (plugin) {
+          return plugin.repository === repository && plugin.abi === operands[2] && plugin.lib === operands[3];
+        });
+        var versionCode = Number(operands[4]);
+        if (!installed || !/^[0-9]+$/.test(operands[4]) || !Number.isSafeInteger(versionCode) || versionCode <= installed.versionCode || versionCode !== pluginRelease(installed.id).versionCode) {
+          throw new Error('plugin library does not match the requested update');
+        }
+        installed.versionCode = versionCode;
+        return { installed: true };
+      }
       case 'config':
         return state.config;
       case 'config-export':
@@ -458,6 +511,7 @@
           debugdata: state.config.debugdata.options[0],
           'disable-zn': 'true',
           'hot-update': 'false',
+          'plugin-updates': 'false',
         }), true);
       case 'config-undo': {
         if (operands.length !== 0) throw new Error('usage: znnd --ctl config-undo');
@@ -473,7 +527,7 @@
         var entry = key ? state.config[key] : null;
         if (!entry) {
           throw new Error(
-            'usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update> <value>',
+            'usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates> <value>',
           );
         }
         if (entry.options.indexOf(value) < 0) {
@@ -521,9 +575,20 @@
     exec: function (command, options, callbackName) {
       window.setTimeout(function () {
         var argc = splitCommand(command);
+        if (command.startsWith('set -eu\numask 077\n')) {
+          argc = splitCommand(command.split('\n').slice(-1)[0]);
+        }
         var ctl = argc.indexOf('--ctl');
         var cmd = ctl >= 0 ? argc[ctl + 1] : '';
         var operands = ctl >= 0 ? argc.slice(ctl + 2) : [];
+        if (command.includes('command -v curl ') && params.get('curl') === 'missing') {
+          window[callbackName](127, '', 'ZNN_CURL_MISSING');
+          return;
+        }
+        if (command.startsWith('command -v curl ')) {
+          cmd = 'plugin-update';
+          operands = [command.includes('dobby.json') ? 'dobby' : 'lsplt'];
+        }
         if (command === logcatCommand) {
           cmd = 'logs';
         } else if (command === historyCommand) {
@@ -565,6 +630,6 @@
   console.info(
     '[znn preview] KernelSU bridge stubbed. Overrides: ?ksu=0 ?status=inactive|legacy|fallback ?safe-boot=active ?pagesize=16384 ?modules=none|no-version|disabled|no-declarations|missing-libraries|waiting|mixed ?logs=empty ?history=empty|long ?backends=empty ' +
       '?update=notStaged|ready|disabled|removed|incomplete|notExecutable|verificationFailed|unreadable ' +
-      '?ui=material|miuix|zn|ios ?theme=light|dark|auto ?locale=zh-CN|lzh|en|ru ?slow=MS ?fail=logs@1,history@1,backends@1,bugreport@1',
+      '?plugins=none ?plugin-updates=true|false ?plugin-fetch=cors ?curl=missing ?fail=plugin-update,plugin-install ?ui=material|miuix|zn|ios ?theme=light|dark|auto ?locale=zh-CN|lzh|en|ru ?slow=MS ?fail=logs@1,history@1,backends@1,bugreport@1',
   );
 })();
