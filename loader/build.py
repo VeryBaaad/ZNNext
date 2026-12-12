@@ -280,28 +280,6 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
     artifact = raw_output / "libzn_loader.so"
     if not artifact.is_file():
         raise znn.BuildError(f"loader produced no library at {artifact}")
-    manifest_file = build_dir / "plugins_manifest.txt"
-    raw_plugins = []
-    if manifest_file.is_file():
-        for line in manifest_file.read_text(encoding="utf-8").splitlines():
-            entry = line.strip()
-            if not entry:
-                continue
-            plugin_path = Path(entry)
-            if not plugin_path.is_file():
-                raise znn.BuildError(f"loader produced no plugin at {plugin_path}")
-            raw_plugins.append(plugin_path)
-    elif abi not in ("mips", "mips64"):
-        raise znn.BuildError(
-            f"loader produced no plugins manifest at {manifest_file}"
-        )
-    if not raw_plugins and abi not in ("mips", "mips64"):
-        raise znn.BuildError(f"loader produced no hook plugins for {abi}")
-    raw_plugins.sort(key=lambda path: path.name)
-
-    plugins_out = output_dir / "plugins"
-    shutil.rmtree(plugins_out, ignore_errors=True)
-    shutil.rmtree(output_dir / "plugins_raw", ignore_errors=True)
     if split_symbols:
         from native_symbols import split_binary
 
@@ -311,24 +289,10 @@ def build_abi(abi, variant, jobs, ndk, legacy_ndk, prefab_root, ccache, verbose)
             strip_mode = znn.optimize.strip_mode(settings, variant)
         destination = output_dir / artifact.name
         split_binary(artifact, destination, ndk, strip_mode)
-        if raw_plugins:
-            plugins_out.mkdir(parents=True, exist_ok=True)
-            for raw_plugin in raw_plugins:
-                split_binary(
-                    raw_plugin, plugins_out / raw_plugin.name, ndk, strip_mode
-                )
     else:
         destination = artifact
         destination.with_name(f"{destination.name}.dbg").unlink(missing_ok=True)
-        if raw_plugins:
-            plugins_out.mkdir(parents=True, exist_ok=True)
-            for raw_plugin in raw_plugins:
-                shutil.copy2(raw_plugin, plugins_out / raw_plugin.name)
-    print(
-        f"loader: built {abi} (core {destination.stat().st_size} bytes, "
-        f"{len(raw_plugins)} plugin(s))",
-        flush=True,
-    )
+    print(f"loader: built {abi} (core {destination.stat().st_size} bytes)", flush=True)
 
 
 def parse_arguments(argv):

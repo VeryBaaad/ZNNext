@@ -16,10 +16,29 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 export const en: Record<string, string> = {
+  "plugins.curlMissing":
+    "This device has no curl. You can install the plugin package manually.",
+
+  "plugins.checkFailed": "Couldn’t check for plugin updates.",
+
+  "plugins.title": "Plugins",
+  "plugins.empty": "No hook plugins installed.",
+  "plugins.update": "Update",
+  "plugins.updating": "Updating…",
+  "plugins.updateLabel": "Update {name} to {version}",
+  "plugins.updated":
+    "Plugin updated. New processes will use the installed version.",
+  "plugins.updateFailed":
+    "Couldn’t update the plugin. Check the connection and plugin package, then try again.",
+  "config.pluginUpdates": "Check plugin updates",
+  "config.pluginUpdates.true": "Enabled",
+  "config.pluginUpdates.false": "Disabled",
+  "refresh.section.plugins": "the plugin list",
+
   "topbar.themeLabel": "Theme",
   "topbar.langLabel": "Language",
 

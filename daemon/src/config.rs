@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 use std::fs;
@@ -64,12 +64,14 @@ pub struct HookConfig {
     pub debugdata: String,
     pub disable_zn: String,
     pub hot_update: String,
+    #[serde(default = "plugin_updates_default")]
+    pub plugin_updates: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct HookOption {
     value: String,
-    options: Vec<&'static str>,
+    options: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -88,114 +90,23 @@ pub struct HookConfigReport {
     disable_zn: HookOption,
     #[serde(rename = "hotUpdate")]
     hot_update: HookOption,
+    #[serde(rename = "pluginUpdates")]
+    plugin_updates: HookOption,
 }
 
-pub(crate) fn inline_hook_options_for(abi: &str) -> Vec<&'static str> {
-    match abi {
-        "arm64-v8a" => vec![
-            "dobby",
-            "shadowhook",
-            "and64inlinehook",
-            "frida-gum",
-            "hookzz",
-            "urhook",
-            "whale",
-            "baaadhook",
-            "yukiihook",
-            "sandhook",
-            "srxinlinehook",
-            "disable",
-        ],
-        "armeabi-v7a" => vec![
-            "dobby",
-            "shadowhook",
-            "frida-gum",
-            "hookzz",
-            "whale",
-            "baaadhook",
-            "yukiihook",
-            "sandhook",
-            "disable",
-        ],
-        "x86_64" => vec![
-            "dobby",
-            "frida-gum",
-            "hookzz",
-            "whale",
-            "baaadhook",
-            "srxinlinehook",
-            "disable",
-        ],
-        "x86" => vec!["dobby", "frida-gum", "whale", "baaadhook", "disable"],
-        "riscv64" => vec!["rv64hook", "baaadhook", "disable"],
-        "armeabi" => vec!["frida-gum", "sandhook", "disable"],
-        "mips" | "mips64" => vec!["disable"],
-        _ => vec!["dobby", "frida-gum", "whale", "baaadhook", "disable"],
-    }
+pub(crate) fn inline_hook_options_for(abi: &str) -> Vec<String> {
+    crate::plugins::options(abi, crate::plugins::PluginKind::Inline)
 }
 
-pub(crate) fn plt_hook_options_for(abi: &str) -> Vec<&'static str> {
-    match abi {
-        "arm64-v8a" => vec![
-            "lsplt",
-            "plti",
-            "bytehook",
-            "xhook",
-            "plthook",
-            "urhook",
-            "baaadhook",
-            "yukiplt",
-            "profilo",
-            "srxhook",
-            "disable",
-        ],
-        "x86_64" => vec![
-            "lsplt",
-            "plti",
-            "bytehook",
-            "xhook",
-            "plthook",
-            "baaadhook",
-            "yukiplt",
-            "profilo",
-            "srxhook",
-            "disable",
-        ],
-        "riscv64" => vec!["lsplt", "plti", "baaadhook", "yukiplt", "disable"],
-        "armeabi" => vec!["xhook", "disable"],
-        "mips" | "mips64" => vec!["disable"],
-        _ => vec![
-            "lsplt",
-            "plti",
-            "bytehook",
-            "xhook",
-            "plthook",
-            "baaadhook",
-            "yukiplt",
-            "profilo",
-            "disable",
-        ],
-    }
+pub(crate) fn plt_hook_options_for(abi: &str) -> Vec<String> {
+    crate::plugins::options(abi, crate::plugins::PluginKind::Plt)
 }
 
-pub(crate) fn inline_fallback_candidates_for(abi: &str) -> Vec<&'static str> {
-    let mut candidates = Vec::new();
-    if matches!(abi, "arm64-v8a" | "armeabi-v7a") {
-        candidates.push("yukiihook");
-    }
-    for option in inline_hook_options_for(abi) {
-        if option != "disable" && !candidates.contains(&option) {
-            candidates.push(option);
-        }
-    }
-    candidates
-}
-
-pub fn inline_hook_options() -> Vec<&'static str> {
+pub fn inline_hook_options() -> Vec<String> {
     inline_hook_options_for(runtime_abi())
 }
 
-pub fn plt_hook_options() -> Vec<&'static str> {
+pub fn plt_hook_options() -> Vec<String> {
     plt_hook_options_for(runtime_abi())
 }
 
@@ -206,45 +117,61 @@ pub(crate) fn target_abi(is_64: bool) -> &'static str {
     sibling_abi().unwrap_or_else(runtime_abi)
 }
 
-fn sibling_inline_options() -> Vec<&'static str> {
+fn sibling_inline_options() -> Vec<String> {
     sibling_abi()
         .map(inline_hook_options_for)
         .unwrap_or_default()
 }
 
-fn sibling_plt_options() -> Vec<&'static str> {
+fn sibling_plt_options() -> Vec<String> {
     sibling_abi().map(plt_hook_options_for).unwrap_or_default()
 }
 
-pub fn tracking_mode_options() -> Vec<&'static str> {
-    vec![MODE_AUTO, MODE_KERNEL, MODE_PTRACE, MODE_PROC, MODE_LATE]
+pub fn tracking_mode_options() -> Vec<String> {
+    [MODE_AUTO, MODE_KERNEL, MODE_PTRACE, MODE_PROC, MODE_LATE]
+        .map(str::to_owned)
+        .to_vec()
 }
 
-pub fn debugdata_options() -> Vec<&'static str> {
-    vec![DEBUGDATA_LZMA, DEBUGDATA_XZ, DEBUGDATA_LIBARCHIVE]
+pub fn debugdata_options() -> Vec<String> {
+    [DEBUGDATA_LZMA, DEBUGDATA_XZ, DEBUGDATA_LIBARCHIVE]
+        .map(str::to_owned)
+        .to_vec()
 }
 
-pub fn disable_zn_options() -> Vec<&'static str> {
-    vec![DISABLE_ZN_TRUE, DISABLE_ZN_FALSE]
+pub fn disable_zn_options() -> Vec<String> {
+    [DISABLE_ZN_TRUE, DISABLE_ZN_FALSE]
+        .map(str::to_owned)
+        .to_vec()
 }
 
-pub fn hot_update_options() -> Vec<&'static str> {
-    vec![HOT_UPDATE_TRUE, HOT_UPDATE_FALSE]
+pub fn hot_update_options() -> Vec<String> {
+    [HOT_UPDATE_TRUE, HOT_UPDATE_FALSE]
+        .map(str::to_owned)
+        .to_vec()
 }
 
-pub fn option_in(options: &[&str], value: &str) -> bool {
-    options.contains(&value)
+pub fn plugin_updates_options() -> Vec<String> {
+    hot_update_options()
+}
+
+fn plugin_updates_default() -> String {
+    "false".to_owned()
+}
+
+pub fn option_in(options: &[String], value: &str) -> bool {
+    options.iter().any(|option| option == value)
 }
 
 impl HookConfig {
-    pub fn options(kind: &str) -> Option<Vec<&'static str>> {
+    pub fn options(kind: &str) -> Option<Vec<String>> {
         if matches!(kind, "inline32" | "plt32") && secondary_abi().is_none() {
             return None;
         }
         Self::stored_options(kind)
     }
 
-    pub fn stored_options(kind: &str) -> Option<Vec<&'static str>> {
+    pub fn stored_options(kind: &str) -> Option<Vec<String>> {
         match kind {
             "inline" => Some(inline_hook_options()),
             "inline32" => sibling_abi().map(inline_hook_options_for),
@@ -254,6 +181,7 @@ impl HookConfig {
             "debugdata" => Some(debugdata_options()),
             "disable-zn" => Some(disable_zn_options()),
             "hot-update" => Some(hot_update_options()),
+            "plugin-updates" => Some(plugin_updates_options()),
             _ => None,
         }
     }
@@ -268,6 +196,7 @@ impl HookConfig {
             "debugdata" => self.debugdata = value.to_owned(),
             "disable-zn" => self.disable_zn = value.to_owned(),
             "hot-update" => self.hot_update = value.to_owned(),
+            "plugin-updates" => self.plugin_updates = value.to_owned(),
             _ => {}
         }
     }
@@ -325,20 +254,24 @@ impl HookConfig {
                 value: self.hot_update.clone(),
                 options: hot_update_options(),
             },
+            plugin_updates: HookOption {
+                value: self.plugin_updates.clone(),
+                options: plugin_updates_options(),
+            },
         }
     }
 }
 
-fn sibling_engine(stored: Option<&str>, options: &[&str], primary: &str) -> String {
+fn sibling_engine(stored: Option<&str>, options: &[String], primary: &str) -> String {
     if let Some(value) = stored {
         return value.to_owned();
     }
-    if options.contains(&primary) {
+    if option_in(options, primary) {
         return primary.to_owned();
     }
     options
         .first()
-        .map_or_else(|| primary.to_owned(), |value| (*value).to_owned())
+        .map_or_else(|| primary.to_owned(), |value| value.to_owned())
 }
 
 pub fn effective() -> HookConfig {
@@ -374,20 +307,21 @@ fn effective_from(stored: Option<StoredConfig>) -> HookConfig {
     let mut config = HookConfig {
         inline_hook: inline_options
             .first()
-            .copied()
+            .cloned()
             .unwrap_or_default()
             .to_owned(),
         inline_hook32: None,
-        plt_hook: plt_options.first().copied().unwrap_or_default().to_owned(),
+        plt_hook: plt_options.first().cloned().unwrap_or_default().to_owned(),
         plt_hook32: None,
         mode: MODE_AUTO.to_owned(),
         debugdata: debugdata_choices
             .first()
-            .copied()
+            .cloned()
             .unwrap_or_default()
             .to_owned(),
         disable_zn: DISABLE_ZN_TRUE.to_owned(),
         hot_update: HOT_UPDATE_FALSE.to_owned(),
+        plugin_updates: plugin_updates_default(),
     };
 
     let Some(stored) = stored else {
@@ -421,6 +355,9 @@ fn effective_from(stored: Option<StoredConfig>) -> HookConfig {
     if option_in(&hot_update_choices, &stored.hot_update) {
         config.hot_update = stored.hot_update;
     }
+    if option_in(&plugin_updates_options(), &stored.plugin_updates) {
+        config.plugin_updates = stored.plugin_updates;
+    }
     config
 }
 
@@ -442,8 +379,8 @@ fn file_contents(config: &HookConfig) -> String {
         contents.push_str(&format!("plt_hook32={value}\n"));
     }
     contents.push_str(&format!(
-        "mode={}\ndebugdata={}\ndisable_zn={}\nhot_update={}\n",
-        config.mode, config.debugdata, config.disable_zn, config.hot_update
+        "mode={}\ndebugdata={}\ndisable_zn={}\nhot_update={}\nplugin_updates={}\n",
+        config.mode, config.debugdata, config.disable_zn, config.hot_update, config.plugin_updates
     ));
     contents
 }
@@ -457,6 +394,7 @@ struct StoredConfig {
     debugdata: String,
     disable_zn: String,
     hot_update: String,
+    plugin_updates: String,
 }
 
 fn read_file() -> io::Result<StoredConfig> {
@@ -473,6 +411,7 @@ fn parse_file(contents: &str) -> StoredConfig {
         debugdata: String::new(),
         disable_zn: String::new(),
         hot_update: String::new(),
+        plugin_updates: String::new(),
     };
 
     for line in contents.lines() {
@@ -495,6 +434,7 @@ fn parse_file(contents: &str) -> StoredConfig {
             "debugdata" => stored.debugdata = value.to_owned(),
             "disable_zn" => stored.disable_zn = value.to_owned(),
             "hot_update" => stored.hot_update = value.to_owned(),
+            "plugin_updates" => stored.plugin_updates = value.to_owned(),
             _ => {}
         }
     }
@@ -516,6 +456,7 @@ mod tests {
             debugdata: DEBUGDATA_LZMA.to_owned(),
             disable_zn: DISABLE_ZN_TRUE.to_owned(),
             hot_update: HOT_UPDATE_FALSE.to_owned(),
+            plugin_updates: plugin_updates_default(),
         };
 
         assert_eq!(
@@ -528,23 +469,25 @@ mod tests {
     }
 
     #[test]
-    fn arm_inline_fallback_prefers_memfd_capable_yukiihook() {
-        let arm64 = inline_fallback_candidates_for("arm64-v8a");
-        assert_eq!(arm64.first().copied(), Some("yukiihook"));
-        assert_eq!(
-            arm64.iter().copied().find(|&c| c != "yukiihook"),
-            Some("dobby")
-        );
+    fn plugin_updates_survive_file_and_json_snapshots() {
+        let mut config = defaults();
+        assert_eq!(config.plugin_updates, "false");
+        config.set("plugin-updates", "true");
+        assert_eq!(config.report().plugin_updates.value, "true");
+        let persisted = effective_from(Some(parse_file(&file_contents(&config))));
+        assert_eq!(persisted.plugin_updates, "true");
+        let mut json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["plugin-updates"], "true");
+        json.as_object_mut().unwrap().remove("plugin-updates");
+        let older: HookConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(older.plugin_updates, "false");
+        let diff = crate::config_diff::compare(older, &config, HookConfig::stored_options).unwrap();
+        assert!(diff.changes.contains_key("plugin-updates"));
+    }
 
-        let arm32 = inline_fallback_candidates_for("armeabi-v7a");
-        assert_eq!(arm32.first().copied(), Some("yukiihook"));
-        assert_eq!(
-            arm32.iter().copied().find(|&c| c != "yukiihook"),
-            Some("dobby")
-        );
-
-        let x64 = inline_fallback_candidates_for("x86_64");
-        assert_eq!(x64.first().copied(), Some("dobby"));
-        assert!(!x64.contains(&"disable"));
+    #[test]
+    fn missing_plugins_offer_only_disable() {
+        assert_eq!(inline_hook_options_for("invalid-abi"), vec!["disable"]);
+        assert_eq!(plt_hook_options_for("invalid-abi"), vec!["disable"]);
     }
 }

@@ -10,13 +10,13 @@
 [![License][license-badge]][license-url]
 [![License-DCLPL][license-dclpl-badge]][license-dclpl-url]
 
-[build-badge]: https://img.shields.io/github/actions/workflow/status/Rouyashiki/ZNNext/ci.yml?branch=master&event=push
-[build-url]: https://github.com/Rouyashiki/ZNNext/actions/workflows/ci.yml?query=branch%3Amaster+event%3Apush
-[version-badge]: https://img.shields.io/github/v/release/Rouyashiki/ZNNext
-[version-url]: https://github.com/Rouyashiki/ZNNext/releases/latest
-[download-badge]: https://img.shields.io/github/downloads/Rouyashiki/ZNNext/total
-[download-url]: https://github.com/Rouyashiki/ZNNext/releases/
-[license-badge]: https://img.shields.io/github/license/Rouyashiki/ZNNext
+[build-badge]: https://img.shields.io/github/actions/workflow/status/VeryBaaad/ZNNext/ci.yml?branch=master&event=push
+[build-url]: https://github.com/VeryBaaad/ZNNext/actions/workflows/ci.yml?query=branch%3Amaster+event%3Apush
+[version-badge]: https://img.shields.io/github/v/release/VeryBaaad/ZNNext
+[version-url]: https://github.com/VeryBaaad/ZNNext/releases/latest
+[download-badge]: https://img.shields.io/github/downloads/VeryBaaad/ZNNext/total
+[download-url]: https://github.com/VeryBaaad/ZNNext/releases/
+[license-badge]: https://img.shields.io/github/license/VeryBaaad/ZNNext
 [license-url]: LICENSE
 [license-dclpl-badge]: https://img.shields.io/badge/license-DCLPL--2.0-orange
 [license-dclpl-url]: LICENSE-DCLPL
@@ -68,10 +68,28 @@ python3 build.py zipRelease --abis riscv64
 
 ---
 
+### 獨立 Hook 插件
+
+官方插件倉庫：[ZNNPlugins](https://github.com/ZNNPlugins)。
+
+主模 ZIP 之 `lib/`、`lib64/` 唯含 `libzn_loader.so`；Hook 引擎各自編成，不附於主模之包。插件依 Android ABI 分置於 `/data/adb/zygisknextsu/plugins/<ABI>/`，名為 `libinline_<id>.so` 或 `libplt_<id>.so`。無相應插件，則其 Hook 功能不啟；ZN 模塊仍由主模載入。
+
+若 `/data/adb/zygisknextsu/plugins/` 中全無 `.so` 插件，安裝腳本自各倉庫 GitHub Latest Release（`releases/latest/download/`）取 Dobby 與 YukiPLT；riscv64 則以 rv64hook 代 Dobby。依已置 loader 之 ABI 各安其庫；已有任一插件，則不補置、不更新。ABI 未受支持、缺 `curl`，或下載、校驗有失，皆告其故而續安主模，亦可後手置插件。
+
+各 `plugins/plugin_<id>/` 皆獨立倉庫，自具上游 Git submodule 及 CMake 編譯入口，主模不編之。諸倉庫須各自克隆；克隆本倉庫不兼取之。倉庫地址與可選之 `UpdateUrl` 設於各插件配置；`versionCode` 取該倉庫之 Git 提交數。
+
+WebUI「插件」卡片讀 ELF 所藏之名、檔名、版本、倉庫與 License 原文，License 可用 SPDX，亦可用 `GPLv3` 等文字。插件兼導出 `znn_plugin_query` 以供運行時查詢；此二者之元信息皆由同一 CMake 配置生成。「檢查插件更新」初不啟；啟之，則讀更新 JSON（`version`、`versionCode`、`libUrl[ABI][kind]` 及可選之 `changelog`）。查成則緩存六小時，失敗則十五分。更新唯較 `versionCode`，不拘託管之所與發布之名，且唯取已裝插件之 ABI 與 inline／PLT 類別相合者。
+
+發布之庫名含 ABI，如 `libinline_<id>-<ABI>.so`、`libplt_<id>-<ABI>.so`。按需亦可手置之：下載所需架構之庫，去其名中 `-<ABI>`，以 root 權限置入前述目錄；目錄未具則先建之。`<ABI>` 用 `arm64-v8a`、`armeabi-v7a` 等 Android ABI 名；若兼需兩者，則各置其庫於各自目錄。目錄權限設 `0755`，庫文件設 `0644`。
+
+亦可於模塊目錄行 `bin/znnd --ctl plugin-install <庫文件> <倉庫URL> <ABI> <庫名> <versionCode>`。此令核驗 ELF 元信息與所指定之倉庫、ABI、庫名、版本後安置，不行安裝腳本。更新之引擎用於新注入之進程，已載入者不於運行中替換。
+
+---
+
 ### 安置
 
 1. 安置 Magisk 26402+，或 KernelSU 11425+，或 APatch 10700+
-2. [下](#下)並於所根管理器（判官）中安置 ZNNext
+2. [下](#下) ZNNext 模塊 ZIP 包，於所根管理器（判官）中安置之
 3. 復啟
 4. 啟模之網界，始爾自定規制之遊 :)
 
@@ -81,8 +99,8 @@ python3 build.py zipRelease --abis riscv64
 
 | 徑 | 源 |
 | --- | --- |
-| Stable | [GitHub Releases](https://github.com/Rouyashiki/ZNNext/releases) |
-| CI | [GitHub Actions](https://github.com/Rouyashiki/ZNNext/actions/workflows/ci.yml?query=branch%3Amaster) |
+| Stable | [GitHub Releases](https://github.com/VeryBaaad/ZNNext/releases) |
+| CI | [GitHub Actions](https://github.com/VeryBaaad/ZNNext/actions/workflows/ci.yml?query=branch%3Amaster) |
 
 註：調版唯見於 GitHub Actions。
 
@@ -94,9 +112,9 @@ python3 build.py zipRelease --abis riscv64
 
 **助譯者，須為所譯語之母語者。**
 
-- GitHub issues: [Issues](https://github.com/Rouyashiki/ZNNext/issues/)
-- Pull Requests: [Pull Requests](https://github.com/Rouyashiki/ZNNext/pulls/)
-- GitHub discussions: [Discussions](https://github.com/Rouyashiki/ZNNext/discussions)
+- GitHub issues: [Issues](https://github.com/VeryBaaad/ZNNext/issues/)
+- Pull Requests: [Pull Requests](https://github.com/VeryBaaad/ZNNext/pulls/)
+- GitHub discussions: [Discussions](https://github.com/VeryBaaad/ZNNext/discussions)
 
 ---
 
@@ -123,49 +141,9 @@ v[Major].[Minor].[Patch][.Revision]
 - [Magisk](https://github.com/topjohnwu/Magisk/)：使諸事皆成
 - [ZygiskNext](https://github.com/Dr-TSNG/ZygiskNext)：原樞機之所參
 - [libcxx](https://github.com/LSPosed/prefab-libcxx)：libc++ 鏈靜之接
-
-<details>
-<summary>中道截擊之用</summary>
-
-- [Dobby](https://github.com/LSPosed/Dobby): a lightweight, multi-platform, multi-architecture hook framework
-- [rv64hook](https://github.com/eirv/riscv64-inline-hook): Lightweight inline hook library for RISC-V 64 / 适用于 RISC-V 64 的轻量级 Inline Hook 库
-- [ShadowHook](https://github.com/bytedance/android-inline-hook): 通用的Android inline hook库，支持thumb，arm32，arm64
-- [And64InlineHook](https://github.com/Rprop/And64InlineHook): Lightweight ARMv8-A(ARM64, AArch64, Little-Endian) Inline Hook Library for Android C/C++
-- [frida-gum](https://github.com/frida/frida-gum): Cross-platform instrumentation and introspection library written in C
-- [HookZz](https://github.com/jmpews/HookZz/tree/2b48240203c95eb4164eded8f2b31f4bc846528a): a hook framework for arm/arm64/ios/android
-- [UrHook](https://github.com/SMlc666/urhook): 一个安卓/Linux Arm64的多功能hook库
-- [Whale](https://github.com/asLody/whale): Hook Framework for Android/IOS/Linux/MacOS
-- [BaaadHook](https://github.com/VeryBaaad/BaaadHook): inline/plt hook
-- [YukiZygisk](https://github.com/Rouyashiki/YukiZygisk): A new kernel-level Zygisk implementation designed to explore better, cleaner, and more flexible ways of injecting.
-- [SandHook](https://github.com/asLody/SandHook): Android ART Hook/Native Inline Hook/Single Instruction Hook - support 4.4 - 11.0 32/64 bit - Xposed API Compat
-- [srx_inline_hook](https://github.com/Kindness-Kismet/srx_inline_hook): Rust inline hook
-
-</details>
-
-<details>
-<summary>依表截擊之用</summary>
-
-- [LSPlt](https://github.com/LSPosed/LSPlt): Simple PLT hook for Android
-- [ByteHook](https://github.com/bytedance/bhook): 通用的Android PLT hook库，支持armeabi-v7a，arm64-v8a，x86，x86_64
-- [xHook](https://github.com/iqiyi/xHook): A PLT hook library for Android native ELF
-- [PLTI](https://github.com/PerformanC/PLTI): PerformanC's modern PLT hooking library
-- [PLTHook](https://github.com/metacall/plthook): Hook function calls by replacing PLT (Procedure Linkage Table) entries.
-- [UrHook](https://github.com/SMlc666/urhook): 一个安卓/Linux Arm64的多功能hook库
-- [BaaadHook](https://github.com/VeryBaaad/BaaadHook): inline/plt hook
-- [YukiPLT](https://github.com/Rouyashiki/YukiPLT): A standalone Android PLT/GOT hooking library
-- [Profilo](https://github.com/facebookarchive/profilo): A library for performance traces from production.
-- [srx_hook](https://github.com/Kindness-Kismet/srx_hook): Rust PLT Hook 库
-
-</details>
-
-<details>
-<summary>解封諸法</summary>
-
 - [LZMA SDK](https://www.7-zip.org/sdk.html): 7-Zip
 - [xz-embedded](https://github.com/tukaani-project/xz-embedded): XZ Embedded
 - [libarchive](https://github.com/libarchive/libarchive): Multi-format archive and compression library
-
-</details>
 
 ---
 

@@ -16,12 +16,28 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import type { Dictionary } from "./en";
 
 export const lzh: Dictionary = {
+  "plugins.curlMissing": "此機缺 curl，可手置插件包。",
+
+  "plugins.checkFailed": "未能查插件之新。",
+
+  "plugins.title": "插件",
+  "plugins.empty": "未置截擊插件。",
+  "plugins.update": "更新",
+  "plugins.updating": "更新中…",
+  "plugins.updateLabel": "更新 {name} 至 {version}",
+  "plugins.updated": "插件已新，新進程用之。",
+  "plugins.updateFailed": "更新未成，請驗網絡與插件包後重試。",
+  "config.pluginUpdates": "查插件之新",
+  "config.pluginUpdates.true": "啟",
+  "config.pluginUpdates.false": "閉",
+  "refresh.section.plugins": "插件名錄",
+
   "topbar.themeLabel": "體制",
   "topbar.langLabel": "雅言",
 

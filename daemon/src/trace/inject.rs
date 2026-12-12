@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 use std::path::Path;
@@ -483,64 +483,79 @@ impl Daemon {
         tracee.plugins.clear();
         tracee.plugin_index = 0;
 
-        if inline_engine != "disable" {
-            let soname = format!("libzn_inline_{inline_engine}.so");
-            if self.verified.has_plugin(is_64, &soname) {
-                tracee.plugins.push(StagedPlugin {
-                    slot: PluginSlot::InlinePrimary,
-                    soname,
-                });
-            } else {
-                logw!("pid {pid}: inline hook plugin {soname} is not available");
+        let available = crate::plugins::scan_for(abi).unwrap_or_else(|error| {
+            logw!("cannot discover hook plugins: {error}");
+            Vec::new()
+        });
+        for (kind, primary, primary_slot, fallback_slot) in [
+            (
+                crate::plugins::PluginKind::Inline,
+                inline_engine.as_str(),
+                PluginSlot::InlinePrimary,
+                PluginSlot::InlineFallback,
+            ),
+            (
+                crate::plugins::PluginKind::Plt,
+                plt_engine.as_str(),
+                PluginSlot::PltPrimary,
+                PluginSlot::PltFallback,
+            ),
+        ] {
+            if primary == "disable" {
+                continue;
             }
-
-            if let Some(fallback_engine) = config::inline_fallback_candidates_for(abi)
-                .into_iter()
-                .find(|&candidate| {
-                    candidate != "disable"
-                        && candidate != inline_engine
-                        && self
-                            .verified
-                            .has_plugin(is_64, &format!("libzn_inline_{candidate}.so"))
-                })
-            {
-                let fb_soname = format!("libzn_inline_{fallback_engine}.so");
-                inline_fallback_engine = fallback_engine.to_owned();
+            let mut candidates: Vec<_> = available
+                .iter()
+                .filter(|plugin| plugin.metadata.abi == abi && plugin.metadata.kind == kind)
+                .collect();
+            candidates.sort_by_key(|plugin| (plugin.metadata.id != primary, &plugin.metadata.id));
+            let mut fallback = false;
+            for candidate in candidates {
+                let selected_primary = candidate.metadata.id == primary;
+                if !selected_primary && fallback {
+                    continue;
+                }
+                let image = match crate::plugins::load_from(
+                    std::path::Path::new(crate::plugins::ROOT),
+                    abi,
+                    &candidate.lib,
+                ) {
+                    Ok(image) => image,
+                    Err(error) => {
+                        logw!(
+                            "pid {pid}: cannot read hook plugin {}: {error}",
+                            candidate.lib
+                        );
+                        continue;
+                    }
+                };
+                if image.plugin.metadata != candidate.metadata {
+                    logw!(
+                        "pid {pid}: hook plugin {} changed during discovery; skipping",
+                        candidate.lib
+                    );
+                    continue;
+                }
                 tracee.plugins.push(StagedPlugin {
-                    slot: PluginSlot::InlineFallback,
-                    soname: fb_soname,
+                    slot: if selected_primary {
+                        primary_slot
+                    } else {
+                        fallback_slot
+                    },
+                    soname: candidate.lib.clone(),
+                    content: image.bytes,
                 });
-            }
-        }
-
-        if plt_engine != "disable" {
-            let soname = format!("libzn_plt_{plt_engine}.so");
-            if self.verified.has_plugin(is_64, &soname) {
-                tracee.plugins.push(StagedPlugin {
-                    slot: PluginSlot::PltPrimary,
-                    soname,
-                });
-            } else {
-                logw!("pid {pid}: PLT hook plugin {soname} is not available");
-            }
-
-            if let Some(default_engine) =
-                config::plt_hook_options_for(abi)
-                    .into_iter()
-                    .find(|&candidate| {
-                        candidate != "disable"
-                            && self
-                                .verified
-                                .has_plugin(is_64, &format!("libzn_plt_{candidate}.so"))
-                    })
-                && default_engine != plt_engine
-            {
-                let fb_soname = format!("libzn_plt_{default_engine}.so");
-                plt_fallback_engine = default_engine.to_owned();
-                tracee.plugins.push(StagedPlugin {
-                    slot: PluginSlot::PltFallback,
-                    soname: fb_soname,
-                });
+                if !selected_primary {
+                    fallback = true;
+                    match kind {
+                        crate::plugins::PluginKind::Inline => {
+                            inline_fallback_engine = candidate.metadata.id.clone()
+                        }
+                        crate::plugins::PluginKind::Plt => {
+                            plt_fallback_engine = candidate.metadata.id.clone()
+                        }
+                    }
+                }
             }
         }
 
@@ -558,32 +573,9 @@ impl Daemon {
     }
 
     fn pump_plugins(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
-        let is_64 = tracee.arch.is_64();
-        while tracee.plugin_index < tracee.plugins.len() {
-            let (slot, soname) = {
-                let plugin = &tracee.plugins[tracee.plugin_index];
-                (plugin.slot, plugin.soname.clone())
-            };
-            let content = match self.verified.plugin_content(is_64, &soname) {
-                Ok(content) => content,
-                Err(error) => {
-                    logw!(
-                        "pid {pid}: cannot read verified hook plugin {soname}: {error}; skipping"
-                    );
-                    match slot {
-                        PluginSlot::InlineFallback => {
-                            tracee.plan_engines.inline_fallback_engine.clear();
-                        }
-                        PluginSlot::PltFallback => {
-                            tracee.plan_engines.plt_fallback_engine.clear();
-                        }
-                        PluginSlot::InlinePrimary | PluginSlot::PltPrimary => {}
-                    }
-                    tracee.plugin_index += 1;
-                    continue;
-                }
-            };
-            tracee.module_content = content;
+        if tracee.plugin_index < tracee.plugins.len() {
+            tracee.module_content =
+                std::mem::take(&mut tracee.plugins[tracee.plugin_index].content);
 
             let Ok(regs) = read_registers(pid, tracee.arch) else {
                 return self.abort(pid, tracee, "cannot read registers to start a hook plugin");

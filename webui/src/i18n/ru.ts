@@ -16,12 +16,31 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import type { Dictionary } from "./en";
 
 export const ru: Dictionary = {
+  "plugins.curlMissing":
+    "На устройстве нет curl. Можно установить пакет плагина вручную.",
+
+  "plugins.checkFailed": "Не удалось проверить обновления плагина.",
+
+  "plugins.title": "Плагины",
+  "plugins.empty": "Плагины перехвата не установлены.",
+  "plugins.update": "Обновить",
+  "plugins.updating": "Обновление…",
+  "plugins.updateLabel": "Обновить {name} до {version}",
+  "plugins.updated":
+    "Плагин обновлён. Новые процессы будут использовать установленную версию.",
+  "plugins.updateFailed":
+    "Не удалось обновить плагин. Проверьте соединение и пакет плагина, затем повторите попытку.",
+  "config.pluginUpdates": "Проверять обновления плагинов",
+  "config.pluginUpdates.true": "Включено",
+  "config.pluginUpdates.false": "Выключено",
+  "refresh.section.plugins": "список плагинов",
+
   "topbar.themeLabel": "Тема оформления",
   "topbar.langLabel": "Язык",
 

@@ -16,216 +16,45 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 #include "hook/engine.h"
-
-#include <string.h>
 
 #include "hook/plugin_loader.h"
 
 namespace znn::hook {
 namespace {
 
-template <typename Engine>
-struct EngineDescriptor {
-  Engine engine;
-  const char* name;
-  bool supported;
-};
-
-constexpr EngineDescriptor<InlineEngine> kInlineEngines[] = {
-    {InlineEngine::kDobby, "dobby",
-#ifdef ZNN_HAS_INLINE_DOBBY
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kShadowHook, "shadowhook",
-#ifdef ZNN_HAS_INLINE_SHADOWHOOK
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kSandHook, "sandhook",
-#ifdef ZNN_HAS_INLINE_SANDHOOK
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kAnd64InlineHook, "and64inlinehook",
-#ifdef ZNN_HAS_INLINE_AND64INLINEHOOK
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kFridaGum, "frida-gum",
-#ifdef ZNN_HAS_INLINE_FRIDA_GUM
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kRv64Hook, "rv64hook",
-#ifdef ZNN_HAS_INLINE_RV64HOOK
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kHookZz, "hookzz",
-#ifdef ZNN_HAS_INLINE_HOOKZZ
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kUrHook, "urhook",
-#ifdef ZNN_HAS_INLINE_URHOOK
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kWhale, "whale",
-#ifdef ZNN_HAS_INLINE_WHALE
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kBaaadHook, "baaadhook",
-#ifdef ZNN_HAS_INLINE_BAAADHOOK
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kYukiIhook, "yukiihook",
-#ifdef ZNN_HAS_INLINE_YUKIIHOOK
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kSrxInlineHook, "srxinlinehook",
-#ifdef ZNN_HAS_INLINE_SRXINLINEHOOK
-     true
-#else
-     false
-#endif
-    },
-    {InlineEngine::kDisable, "disable", true},
-};
-
-constexpr EngineDescriptor<PltEngine> kPltEngines[] = {
-    {PltEngine::kLsplt, "lsplt",
-#ifdef ZNN_HAS_PLT_LSPLT
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kByteHook, "bytehook",
-#ifdef ZNN_HAS_PLT_BYTEHOOK
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kXHook, "xhook",
-#ifdef ZNN_HAS_PLT_XHOOK
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kPlti, "plti",
-#ifdef ZNN_HAS_PLT_PLTI
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kPltHook, "plthook",
-#ifdef ZNN_HAS_PLT_PLTHOOK
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kUrHook, "urhook",
-#ifdef ZNN_HAS_PLT_URHOOK
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kBaaadHook, "baaadhook",
-#ifdef ZNN_HAS_PLT_BAAADHOOK
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kYukiPlt, "yukiplt",
-#ifdef ZNN_HAS_PLT_YUKIPLT
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kProfilo, "profilo",
-#ifdef ZNN_HAS_PLT_PROFILO
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kSrxHook, "srxhook",
-#ifdef ZNN_HAS_PLT_SRXHOOK
-     true
-#else
-     false
-#endif
-    },
-    {PltEngine::kDisable, "disable", true},
-};
-
 struct InlineTraits {
-  using Engine = InlineEngine;
+  using Engine = std::string;
   using Vtable = backend::InlineBackendVtable;
   using QueryFn = backend::InlineBackendQueryFn;
-  static constexpr Engine kDisable = InlineEngine::kDisable;
-
-  static Engine defaultEngine() { return defaultInlineEngine(); }
-  static bool isSupported(Engine e) { return inlineEngineSupported(e); }
-  static const char* engineName(Engine e) { return inlineEngineName(e); }
+  static Engine disabled() { return "disable"; }
+  static bool isSupported(const Engine& engine) {
+    return validEngineName(engine);
+  }
+  static const char* engineName(const Engine& engine) { return engine.c_str(); }
   static const char* kindName() { return "inline"; }
   static const char* kindLabel() { return "inline"; }
-  static const char* sonamePrefix() { return "libzn_inline_"; }
+  static const char* sonamePrefix() { return "libinline_"; }
   static const char* querySymbol() {
     return backend::kInlineBackendQuerySymbol;
   }
 };
 
 struct PltTraits {
-  using Engine = PltEngine;
+  using Engine = std::string;
   using Vtable = backend::PltBackendVtable;
   using QueryFn = backend::PltBackendQueryFn;
-  static constexpr Engine kDisable = PltEngine::kDisable;
-
-  static Engine defaultEngine() { return defaultPltEngine(); }
-  static bool isSupported(Engine e) { return pltEngineSupported(e); }
-  static const char* engineName(Engine e) { return pltEngineName(e); }
+  static Engine disabled() { return "disable"; }
+  static bool isSupported(const Engine& engine) {
+    return validEngineName(engine);
+  }
+  static const char* engineName(const Engine& engine) { return engine.c_str(); }
   static const char* kindName() { return "plt"; }
   static const char* kindLabel() { return "PLT"; }
-  static const char* sonamePrefix() { return "libzn_plt_"; }
+  static const char* sonamePrefix() { return "libplt_"; }
   static const char* querySymbol() { return backend::kPltBackendQuerySymbol; }
 };
 
@@ -247,90 +76,19 @@ thread_local bool t_acquiring_plt = false;
 
 }  // namespace
 
-const char* inlineEngineName(InlineEngine e) {
-  for (const auto& entry : kInlineEngines) {
-    if (entry.engine == e) return entry.name;
+bool validEngineName(const std::string& name) {
+  if (name.empty() || name.size() > 48) return false;
+  for (const unsigned char ch : name) {
+    if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))) return false;
   }
-  return "unknown";
+  return true;
 }
 
-const char* pltEngineName(PltEngine e) {
-  for (const auto& entry : kPltEngines) {
-    if (entry.engine == e) return entry.name;
-  }
-  return "unknown";
-}
-
-bool inlineEngineSupported(InlineEngine e) {
-  for (const auto& entry : kInlineEngines) {
-    if (entry.engine == e) return entry.supported;
-  }
-  return false;
-}
-
-bool pltEngineSupported(PltEngine e) {
-  for (const auto& entry : kPltEngines) {
-    if (entry.engine == e) return entry.supported;
-  }
-  return false;
-}
-
-InlineEngine defaultInlineEngine() {
-#ifdef ZNN_HAS_INLINE_RV64HOOK
-  return InlineEngine::kRv64Hook;
-#elif defined(ZNN_HAS_INLINE_DOBBY)
-  return InlineEngine::kDobby;
-#elif defined(ZNN_HAS_INLINE_FRIDA_GUM)
-  return InlineEngine::kFridaGum;
-#elif defined(ZNN_HAS_INLINE_SANDHOOK)
-  return InlineEngine::kSandHook;
-#else
-  return InlineEngine::kDisable;
-#endif
-}
-
-PltEngine defaultPltEngine() {
-#ifdef ZNN_HAS_PLT_LSPLT
-  return PltEngine::kLsplt;
-#elif defined(ZNN_HAS_PLT_XHOOK)
-  return PltEngine::kXHook;
-#else
-  return PltEngine::kDisable;
-#endif
-}
-
-bool parseInlineEngine(const char* name, InlineEngine* out) {
-  if (!name || !out) return false;
-  for (const auto& entry : kInlineEngines) {
-    if (strcmp(name, entry.name) == 0) {
-      if (!entry.supported) return false;
-      *out = entry.engine;
-      return true;
-    }
-  }
-  return false;
-}
-
-bool parsePltEngine(const char* name, PltEngine* out) {
-  if (!name || !out) return false;
-  for (const auto& entry : kPltEngines) {
-    if (strcmp(name, entry.name) == 0) {
-      if (!entry.supported) return false;
-      *out = entry.engine;
-      return true;
-    }
-  }
-  return false;
-}
-
-InlineEngine inlineEngine() { return inlineSlot().currentEngine(); }
-
-PltEngine pltEngine() { return pltSlot().currentEngine(); }
-
-void configureHookEngines(InlineEngine inline_engine, int inline_fd,
-                          InlineEngine inline_fallback, int inline_fallback_fd,
-                          PltEngine plt_engine, int plt_fd,
-                          PltEngine plt_fallback, int plt_fallback_fd) {
+void configureHookEngines(const std::string& inline_engine, int inline_fd,
+                          const std::string& inline_fallback,
+                          int inline_fallback_fd, const std::string& plt_engine,
+                          int plt_fd, const std::string& plt_fallback,
+                          int plt_fallback_fd) {
   inlineSlot().configure(inline_engine, inline_fd, inline_fallback,
                          inline_fallback_fd);
   pltSlot().configure(plt_engine, plt_fd, plt_fallback, plt_fallback_fd);

@@ -261,28 +261,15 @@ def copy_webroot(stage):
 
 def required_artifacts(variant):
     artifacts = []
-    missing_plugins = []
     for abi in znn.selected_abis(os.environ.get("ZNN_ABIS")):
         loader = Path(abi) / "libzn_loader.so"
         daemon = Path(abi) / "znnd"
         artifacts.append((znn.loader_output(variant) / loader, Path("lib") / loader))
         artifacts.append((znn.daemon_output(variant) / daemon, Path("bin") / daemon))
 
-        plugins_dir = znn.loader_output(variant) / abi / "plugins"
-        plugins = (
-            sorted(plugins_dir.glob("libzn_*.so")) if plugins_dir.is_dir() else []
-        )
-        if not plugins and abi not in ("mips", "mips64"):
-            missing_plugins.append(plugins_dir.relative_to(ROOT))
-        for plugin in plugins:
-            artifacts.append(
-                (plugin, Path("lib") / abi / "plugins" / plugin.name)
-            )
-
     missing = [
         source.relative_to(ROOT) for source, _ in artifacts if not source.is_file()
     ]
-    missing.extend(missing_plugins)
     if missing:
         paths = "\n".join(f"  {path}" for path in missing)
         raise znn.BuildError(f"missing required {variant} artifacts:\n{paths}")
@@ -332,19 +319,6 @@ def sign_stage(stage, packaged_abis=None):
             if not (stage / source).is_file():
                 continue
             lines.append(f"{output}\t{target}\t{source}")
-        for target_prefix, plugin_abi in (
-            ("lib/plugins", abi32),
-            ("lib64/plugins", abi64),
-        ):
-            plugin_dir = stage / "lib" / plugin_abi / "plugins"
-            if not plugin_dir.is_dir():
-                continue
-            for plugin in sorted(plugin_dir.glob("*.so")):
-                if plugin.is_file():
-                    source_rel = plugin.relative_to(stage).as_posix()
-                    lines.append(
-                        f"{output}\t{target_prefix}/{plugin.name}\t{source_rel}"
-                    )
         webroot = stage / "webroot"
         if webroot.is_dir():
             for path in sorted(webroot.rglob("*")):
@@ -491,13 +465,7 @@ def build_zip(stage, archive, sevenzip_path):
 def archive_load_alignment(archive, abis, entries, sevenzip):
     members = {}
     for abi in abis:
-        plugin_prefix = f"lib/{abi}/plugins/"
-        plugins = sorted(
-            entry
-            for entry in entries
-            if entry.startswith(plugin_prefix) and entry.endswith(".so")
-        )
-        members[abi] = (f"bin/{abi}/znnd", f"lib/{abi}/libzn_loader.so", *plugins)
+        members[abi] = (f"bin/{abi}/znnd", f"lib/{abi}/libzn_loader.so")
     if not members:
         return {}
     with tempfile.TemporaryDirectory() as directory:

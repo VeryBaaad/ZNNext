@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 mod entry;
@@ -77,6 +77,7 @@ pub(super) enum PluginSlot {
 pub(super) struct StagedPlugin {
     pub(super) slot: PluginSlot,
     pub(super) soname: String,
+    pub(super) content: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]

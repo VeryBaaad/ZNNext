@@ -293,9 +293,10 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
                     Path(r"D:\sdk=root\android 中文"),
                 )
 
+    @unittest.skipUnless((ROOT / "plugins/plugin_fridagum/CMakeLists.txt").exists(), "standalone Frida repository is not present")
     def test_frida_gum_python3_cmd_uses_newline_empty(self):
         source = (
-            ROOT / "loader" / "src" / "external" / "frida-gum" / "build.py"
+            ROOT / "plugins" / "plugin_fridagum" / "src" / "external" / "frida-gum" / "build.py"
         ).read_text(encoding="utf-8")
         tree = ast.parse(source)
         found_python3_cmd = False
@@ -315,9 +316,10 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
                 self.assertEqual(newline_kw[0].value.value, "")
         self.assertTrue(found_python3_cmd)
 
+    @unittest.skipUnless((ROOT / "plugins/plugin_fridagum/CMakeLists.txt").exists(), "standalone Frida repository is not present")
     def test_frida_gum_win_path_regex_matches_quoted_and_flag_paths(self):
         source = (
-            ROOT / "loader" / "src" / "external" / "frida-gum" / "build.py"
+            ROOT / "plugins" / "plugin_fridagum" / "src" / "external" / "frida-gum" / "build.py"
         ).read_text(encoding="utf-8")
         self.assertIn('shlex.split(cflags.replace("\\\\", "/"))', source)
         tree = ast.parse(source)
@@ -406,14 +408,11 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         customize = (ROOT / "module" / "src" / "customize.sh").read_text(
             encoding="utf-8"
         )
-        self.assertIn('[ -L "$so_file" ]', customize)
-        self.assertIn('[ -L "$hash_file" ]', customize)
-        self.assertIn('[ -L "$plugin_src" ]', customize)
         self.assertIn("reject_stage_symlinks", customize)
         self.assertIn("verify_sha256", customize)
         self.assertNotIn("zip_has_file 'znn.kpm'", customize)
         self.assertIn('zip_has_file "$MACHIKADO"', customize)
-        self.assertIn(': > "$MODPATH/skip_mount"', customize)
+        self.assertRegex(customize, r':\s*>\s*"\$MODPATH/skip_mount"')
         self.assertIn("extract_znnd32", customize)
         self.assertIn('rm -f "$TMPDIR/verify.sh"', customize)
         self.assertIn("if ! unzip -o \"$ZIPFILE\" 'verify.sh'", customize)
@@ -443,7 +442,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         guest = (ROOT / "module" / "tests" / "android-install-guest.sh").read_text(
             encoding="utf-8"
         )
-        self.assertIn("libzn_plt_xhook.so", guest)
+        self.assertIn('test ! -e "$2/lib64/plugins"', guest)
         self.assertNotIn("x86 | x86_64)", guest)
         self.assertNotIn('"$machikado_size" -ne 0', guest)
         self.assertIn('test "$(stat -c \'%s\' "$2/machikado")" -eq 96', guest)
@@ -619,10 +618,11 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
             self.assertTrue((partial / "src" / "lib.rs").is_file())
             self.assertFalse((partial / "stale.txt").exists())
 
+    @unittest.skipUnless((ROOT / "plugins/plugin_fridagum/CMakeLists.txt").exists(), "standalone Frida repository is not present")
     def test_frida_gum_windows_shlex_override_and_cmd_escape(self):
         fg = load_module(
             "znn_frida_gum_build",
-            ROOT / "loader" / "src" / "external" / "frida-gum" / "build.py",
+            ROOT / "plugins" / "plugin_fridagum" / "src" / "external" / "frida-gum" / "build.py",
         )
         self.assertEqual(fg._cmd_escape(r"C:\dir%1\python.exe"), r"C:\dir%%1\python.exe")
         with tempfile.TemporaryDirectory() as td:
@@ -630,7 +630,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
             helper_dir = fg.write_windows_shlex_override(build_dir)
             self.assertTrue((helper_dir / "sitecustomize.py").is_file())
         source = (
-            ROOT / "loader" / "src" / "external" / "frida-gum" / "build.py"
+            ROOT / "plugins" / "plugin_fridagum" / "src" / "external" / "frida-gum" / "build.py"
         ).read_text(encoding="utf-8")
         self.assertIn("shlex_helper_dir = write_windows_shlex_override(build)", source)
         self.assertIn('call "{_cmd_escape(vcvars)}" >nul', source)
@@ -650,16 +650,17 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         self.assertIn("__unused5: c_uint,", legacy_src)
         self.assertIn("chcp 65001 >nul", legacy_src)
 
-        srx_inline_cmake = (
-            ROOT / "loader" / "src" / "external" / "srx_inline_hook" / "CMakeLists.txt"
-        ).read_text(encoding="utf-8")
-        self.assertIn('"--unset=RUSTFLAGS"', srx_inline_cmake)
-        self.assertNotIn("ENV{RUSTFLAGS}", srx_inline_cmake)
+        if (ROOT / "plugins/plugin_srxinlinehook").is_dir() and (ROOT / "plugins/plugin_fridagum").is_dir():
+            srx_inline_cmake = (
+                ROOT / "plugins" / "plugin_srxinlinehook" / "src" / "external" / "srx_inline_hook" / "CMakeLists.txt"
+            ).read_text(encoding="utf-8")
+            self.assertIn('"--unset=RUSTFLAGS"', srx_inline_cmake)
+            self.assertNotIn("ENV{RUSTFLAGS}", srx_inline_cmake)
 
-        frida_cmake = (
-            ROOT / "loader" / "src" / "external" / "frida-gum" / "CMakeLists.txt"
-        ).read_text(encoding="utf-8")
-        self.assertIn("arm-linux-androideabi-strip", frida_cmake)
+            frida_cmake = (
+                ROOT / "plugins" / "plugin_fridagum" / "src" / "external" / "frida-gum" / "CMakeLists.txt"
+            ).read_text(encoding="utf-8")
+            self.assertIn("arm-linux-androideabi-strip", frida_cmake)
 
     def test_build_selected_components_and_job_allocation(self):
         znn = load_module("znn_root_components_test", ROOT / "build.py")
@@ -756,188 +757,11 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         ):
             self.assertIn(marker, ci_yml)
 
-    def test_hook_engine_and_plugin_names_consistent_across_all_8_abis(self):
-        all_abis = set(znn.ANDROID_ABIS)
-        self.assertEqual(len(all_abis), 8)
-
-        cmake = (ROOT / "loader" / "src" / "CMakeLists.txt").read_text(encoding="utf-8")
-        cmake_inline_map = {}
-        cmake_plt_map = {}
-        for match in re.finditer(
-            r"(?m)^if\s*\(\s*ZNN_HAS_(INLINE|PLT)_([A-Z0-9_]+)\s*\)\n(.*?)^endif\s*\(\s*\)",
-            cmake,
-            re.DOTALL,
-        ):
-            kind, macro, body = match.groups()
-            plugin = re.search(
-                r"znn_add_backend_plugin\(\s*(inline|plt)\s+\S+\s+(\S+)\s+",
-                body,
-            )
-            self.assertIsNotNone(plugin, f"missing plugin for {kind}_{macro}")
-            if kind == "INLINE":
-                self.assertEqual(plugin.group(1), "inline")
-                cmake_inline_map[macro] = plugin.group(2)
-            else:
-                self.assertEqual(plugin.group(1), "plt")
-                cmake_plt_map[macro] = plugin.group(2)
-
-        abi_block_match = re.search(
-            r'if\s*\(ANDROID_ABI STREQUAL "arm64-v8a"\)(.*?)else\s*\(\s*\)\s*message\(FATAL_ERROR',
-            cmake,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(abi_block_match)
-        abi_block = 'if (ANDROID_ABI STREQUAL "arm64-v8a")' + abi_block_match.group(1)
-
-        cmake_inline_by_abi = {}
-        cmake_plt_by_abi = {}
-        sections = re.split(r"(?m)^(?:if|elseif)\s*\(([^)]+)\)\s*$", abi_block)
-        for idx in range(1, len(sections), 2):
-            cond = sections[idx]
-            body = sections[idx + 1]
-            abis = re.findall(r'ANDROID_ABI STREQUAL "([^"]+)"', cond)
-            inline_m = re.search(
-                r"set\(\s*ZNN_INLINE_BACKENDS([^)]*)\)", body, re.DOTALL
-            )
-            plt_m = re.search(r"set\(\s*ZNN_PLT_BACKENDS([^)]*)\)", body, re.DOTALL)
-            self.assertIsNotNone(inline_m, f"missing ZNN_INLINE_BACKENDS for {abis}")
-            self.assertIsNotNone(plt_m, f"missing ZNN_PLT_BACKENDS for {abis}")
-            inline_macros = inline_m.group(1).split()
-            plt_macros = plt_m.group(1).split()
-            for abi in abis:
-                cmake_inline_by_abi[abi] = {cmake_inline_map[m] for m in inline_macros}
-                cmake_plt_by_abi[abi] = {cmake_plt_map[m] for m in plt_macros}
-
-        self.assertEqual(set(cmake_inline_by_abi), all_abis)
-        self.assertEqual(set(cmake_plt_by_abi), all_abis)
-
-        config_rs = (ROOT / "daemon" / "src" / "config.rs").read_text(encoding="utf-8")
-
-        def parse_rust_abi_match(fn_name):
-            fn_match = re.search(
-                rf"fn {fn_name}\(abi: &str\) -> Vec<&'static str>\s*\{{(.*?)\n\}}",
-                config_rs,
-                re.DOTALL,
-            )
-            self.assertIsNotNone(fn_match, f"missing {fn_name} in config.rs")
-            body = fn_match.group(1)
-            mapping = {}
-            default_vals = None
-            for arm_match in re.finditer(
-                r'((?:"[^"]+"\s*(?:\|\s*"[^"]+"\s*)*)|_)\s*=>\s*vec!\[(.*?)\],',
-                body,
-                re.DOTALL,
-            ):
-                pat, items_raw = arm_match.groups()
-                items = re.findall(r'"([^"]+)"', items_raw)
-                if pat.strip() == "_":
-                    default_vals = items
-                else:
-                    for abi in re.findall(r'"([^"]+)"', pat):
-                        mapping[abi] = items
-            self.assertIsNotNone(default_vals, f"missing wildcard arm in {fn_name}")
-            return {abi: mapping.get(abi, default_vals) for abi in all_abis}
-
-        rs_inline_by_abi = parse_rust_abi_match("inline_hook_options_for")
-        rs_plt_by_abi = parse_rust_abi_match("plt_hook_options_for")
-        for abi in sorted(all_abis):
-            self.assertIn("disable", rs_inline_by_abi[abi])
-            self.assertIn("disable", rs_plt_by_abi[abi])
-            self.assertEqual(
-                set(rs_inline_by_abi[abi]) - {"disable"},
-                cmake_inline_by_abi[abi],
-                f"inline engine mismatch for ABI {abi}",
-            )
-            self.assertEqual(
-                set(rs_plt_by_abi[abi]) - {"disable"},
-                cmake_plt_by_abi[abi],
-                f"PLT engine mismatch for ABI {abi}",
-            )
-
-        engine_cpp = (ROOT / "loader" / "src" / "hook" / "engine.cpp").read_text(
-            encoding="utf-8"
-        )
-        plugin_loader_h = (
-            ROOT / "loader" / "src" / "hook" / "plugin_loader.h"
-        ).read_text(encoding="utf-8")
-        self.assertIn('sonamePrefix() { return "libzn_inline_"; }', engine_cpp)
-        self.assertIn('sonamePrefix() { return "libzn_plt_"; }', engine_cpp)
-        self.assertIn("out.soname = Traits::sonamePrefix();", plugin_loader_h)
-        self.assertIn('OUTPUT_NAME "zn_${kind}_${engine_name}"', cmake)
-
-        def extract_cpp_table(table_decl):
-            match = re.search(
-                rf"{re.escape(table_decl)}\s*=\s*\{{(.*?)\n\}};",
-                engine_cpp,
-                re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing {table_decl} in engine.cpp")
-            return match.group(1)
-
-        all_cmake_inline = set().union(*cmake_inline_by_abi.values())
-        all_cmake_plt = set().union(*cmake_plt_by_abi.values())
-
-        inline_table = extract_cpp_table(
-            "constexpr EngineDescriptor<InlineEngine> kInlineEngines[]"
-        )
-        plt_table = extract_cpp_table(
-            "constexpr EngineDescriptor<PltEngine> kPltEngines[]"
-        )
-
-        inline_table_names = set(
-            re.findall(r'InlineEngine::\w+,\s*"([^"]+)"', inline_table)
-        ) - {"disable"}
-        plt_table_names = set(
-            re.findall(r'PltEngine::\w+,\s*"([^"]+)"', plt_table)
-        ) - {"disable"}
-        self.assertEqual(inline_table_names, all_cmake_inline)
-        self.assertEqual(plt_table_names, all_cmake_plt)
-
-        inline_supported_macros = set(
-            re.findall(r"#ifdef\s+ZNN_HAS_INLINE_([A-Z0-9_]+)", inline_table)
-        )
-        plt_supported_macros = set(
-            re.findall(r"#ifdef\s+ZNN_HAS_PLT_([A-Z0-9_]+)", plt_table)
-        )
-        self.assertEqual(inline_supported_macros, set(cmake_inline_map))
-        self.assertEqual(plt_supported_macros, set(cmake_plt_map))
-
-        for fn_sig, table_name in (
-            ("const char* inlineEngineName(", "kInlineEngines"),
-            ("const char* pltEngineName(", "kPltEngines"),
-            ("bool inlineEngineSupported(", "kInlineEngines"),
-            ("bool pltEngineSupported(", "kPltEngines"),
-            ("bool parseInlineEngine(", "kInlineEngines"),
-            ("bool parsePltEngine(", "kPltEngines"),
-        ):
-            fn_match = re.search(
-                rf"{re.escape(fn_sig)}.*?\n(.*?)\n\}}",
-                engine_cpp,
-                re.DOTALL,
-            )
-            self.assertIsNotNone(fn_match, f"missing {fn_sig} in engine.cpp")
-            self.assertIn(table_name, fn_match.group(1))
-
-        mod_build = load_module(
-            "znn_module_build_consistency", ROOT / "module" / "build.py"
-        )
-        layout_primary_abis = {
-            triple[0] for triple in mod_build.MACHIKADO_LAYOUT.values()
-        }
-        self.assertEqual(layout_primary_abis, all_abis)
-        for name, (abi, abi32, abi64) in mod_build.MACHIKADO_LAYOUT.items():
-            self.assertIn(abi, all_abis, name)
-            self.assertIn(abi32, all_abis, name)
-            self.assertIn(abi64, all_abis, name)
-        no_plugin_abis = {
-            abi
-            for abi in all_abis
-            if not cmake_inline_by_abi[abi] and not cmake_plt_by_abi[abi]
-        }
-        self.assertEqual(no_plugin_abis, {"mips", "mips64"})
-        mod_build_src = (ROOT / "module" / "build.py").read_text(encoding="utf-8")
-        self.assertIn('plugins_dir.glob("libzn_*.so")', mod_build_src)
-        self.assertIn('abi not in ("mips", "mips64")', mod_build_src)
+    def test_core_build_has_no_hook_engines(self):
+        cmake = (ROOT / "loader/src/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertNotIn("znn_add_backend_plugin", cmake)
+        self.assertNotIn("ZNN_HAS_INLINE_", cmake)
+        self.assertIn("add_custom_target(zn_all DEPENDS zn_loader)", cmake)
 
     def test_daemon_build_opt_none_legacy_split_symbols_uses_target_rustflags_only(self):
         daemon_dir = str(ROOT / "daemon")
@@ -1062,7 +886,8 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         self.assertIn("--all-targets -- -D warnings", daemon_job)
 
         self.assertIn("abi: [arm64-v8a, armeabi-v7a, x86_64, x86, riscv64]", loader_job)
-        self.assertRegex(loader_job, r"- abi: riscv64\s+rust_target: \"\"")
+        self.assertNotIn("rust_target", loader_job)
+        self.assertNotIn("cargo-ndk", loader_job)
 
         self.assertIn("github.event_name == 'pull_request'", devkey_job)
         self.assertIn("github.event_name == 'merge_group'", devkey_job)
@@ -1182,13 +1007,13 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
                 [],
             )
 
-    def test_loader_build_requires_non_empty_plugins_manifest_for_non_mips(self):
+    def test_loader_build_requires_only_the_core_library(self):
         loader_build = load_module(
             "znn_loader_build_manifest", ROOT / "loader" / "build.py"
         )
         for abi, manifest_content, should_fail in (
-            ("arm64-v8a", None, True),
-            ("arm64-v8a", "\n   \n", True),
+            ("arm64-v8a", None, False),
+            ("arm64-v8a", "\n   \n", False),
             ("mips64", None, False),
             ("mips64", "", False),
         ):
@@ -1446,7 +1271,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         self.assertNotIn("ZNN_EH_FRAME_HDR", cmake)
         self.assertGreaterEqual(
             cmake.count("target_link_options(") and cmake.count("-Wl,--eh-frame-hdr"),
-            2,
+            1,
         )
 
         hook_cpp = (ROOT / "loader" / "src" / "api" / "hook.cpp").read_text(

@@ -16,74 +16,32 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 #pragma once
+
+#include <string>
 
 #include "hook/backend.h"
 
 namespace znn::hook {
 
-enum class InlineEngine {
-  kDobby,
-  kShadowHook,
-  kAnd64InlineHook,
-  kFridaGum,
-  kRv64Hook,
-  kHookZz,
-  kUrHook,
-  kWhale,
-  kBaaadHook,
-  kYukiIhook,
-  kSandHook,
-  kSrxInlineHook,
-  kDisable
-};
+bool validEngineName(const std::string& name);
 
-enum class PltEngine {
-  kLsplt,
-  kByteHook,
-  kXHook,
-  kPlti,
-  kPltHook,
-  kUrHook,
-  kBaaadHook,
-  kYukiPlt,
-  kProfilo,
-  kSrxHook,
-  kDisable
-};
-
-const char* inlineEngineName(InlineEngine e);
-const char* pltEngineName(PltEngine e);
-
-bool inlineEngineSupported(InlineEngine e);
-bool pltEngineSupported(PltEngine e);
-
-InlineEngine defaultInlineEngine();
-PltEngine defaultPltEngine();
-
-bool parseInlineEngine(const char* name, InlineEngine* out);
-bool parsePltEngine(const char* name, PltEngine* out);
-
-InlineEngine inlineEngine();
-PltEngine pltEngine();
-
-void configureHookEngines(InlineEngine inline_engine, int inline_fd,
-                          InlineEngine inline_fallback, int inline_fallback_fd,
-                          PltEngine plt_engine, int plt_fd,
-                          PltEngine plt_fallback, int plt_fallback_fd);
+void configureHookEngines(const std::string& inline_engine, int inline_fd,
+                          const std::string& inline_fallback,
+                          int inline_fallback_fd, const std::string& plt_engine,
+                          int plt_fd, const std::string& plt_fallback,
+                          int plt_fallback_fd);
 
 void releaseUnusedStagedFds();
-
 void engineAtforkPrepare();
 void engineAtforkParent();
 void engineAtforkChild();
 
 const backend::InlineBackendVtable* acquireInlineBackend();
 const backend::InlineBackendVtable* activeInlineBackend();
-
 const backend::PltBackendVtable* acquirePltBackend();
 
 }  // namespace znn::hook

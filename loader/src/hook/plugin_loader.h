@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 #pragma once
@@ -29,6 +29,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <string>
 
@@ -136,6 +137,60 @@ inline bool hostServicesValid(const backend::HostServices* host) {
          host->check_arm64_relocated_bti_safety;
 }
 
+inline bool metadataTextValid(const char* value, size_t limit) {
+  if (!value) return false;
+  const size_t size = strnlen(value, limit + 1);
+  if (size == 0 || size > limit) return false;
+  bool nonblank = false;
+  for (size_t index = 0; index < size; ++index) {
+    const unsigned char ch = static_cast<unsigned char>(value[index]);
+    if (ch < 0x20 || ch == 0x7f) return false;
+    nonblank |= ch != ' ';
+  }
+  return nonblank;
+}
+
+inline bool metadataUrlValid(const char* value) {
+  if (!metadataTextValid(value, 2048) ||
+      std::strncmp(value, "https://", 8) != 0 || value[8] == '\0' ||
+      value[8] == '/') {
+    return false;
+  }
+  bool in_authority = true;
+  for (const char* cursor = value + 8; *cursor; ++cursor) {
+    if (*cursor == ' ') return false;
+    if (*cursor == '/') in_authority = false;
+    if (in_authority && *cursor == '@') return false;
+  }
+  return true;
+}
+
+template <typename Traits>
+bool pluginMetadataValid(void* handle, const typename Traits::Engine& engine) {
+  (void)dlerror();
+  auto query = reinterpret_cast<backend::PluginMetadataQueryFn>(
+      dlsym(handle, backend::kPluginMetadataQuerySymbol));
+  if (!query) {
+    (void)dlerror();
+    return false;
+  }
+  const backend::PluginMetadata* metadata = query();
+  return metadata &&
+         metadata->abi_version == backend::kPluginMetadataAbiVersion &&
+         metadata->struct_size >= sizeof(backend::PluginMetadata) &&
+         metadata->version_code != 0 &&
+         metadataTextValid(metadata->name, 128) &&
+         metadataTextValid(metadata->id, 48) &&
+         std::strcmp(metadata->id, Traits::engineName(engine)) == 0 &&
+         metadataTextValid(metadata->kind, 6) &&
+         std::strcmp(metadata->kind, Traits::kindName()) == 0 &&
+         metadataTextValid(metadata->android_abi, 16) &&
+         std::strcmp(metadata->android_abi, ZNN_ANDROID_ABI) == 0 &&
+         metadataUrlValid(metadata->repository) &&
+         (!metadata->update_url || metadataUrlValid(metadata->update_url)) &&
+         metadataTextValid(metadata->license, 512);
+}
+
 template <typename Vtable>
 struct LoadedPluginHandle {
   void* dl_handle = nullptr;
@@ -145,7 +200,7 @@ struct LoadedPluginHandle {
 
 template <typename Traits>
 LoadedPluginHandle<typename Traits::Vtable> openPlugin(
-    typename Traits::Engine engine, StagedFd* io_fd) {
+    const typename Traits::Engine& engine, StagedFd* io_fd) {
   LoadedPluginHandle<typename Traits::Vtable> out{};
   out.soname = Traits::sonamePrefix();
   out.soname += Traits::engineName(engine);
@@ -153,6 +208,12 @@ LoadedPluginHandle<typename Traits::Vtable> openPlugin(
 
   void* handle = loadLibraryFromFd(io_fd, out.soname);
   if (!handle) return out;
+
+  if (!pluginMetadataValid<Traits>(handle, engine)) {
+    LOGE("%s exported incompatible plugin metadata", out.soname.c_str());
+    dlclose(handle);
+    return out;
+  }
 
   (void)dlerror();
   auto query = reinterpret_cast<typename Traits::QueryFn>(
@@ -204,33 +265,29 @@ class BackendSlot {
   using Engine = typename Traits::Engine;
   using Vtable = typename Traits::Vtable;
 
-  Engine currentEngine() const {
-    return engine_.load(std::memory_order_acquire);
-  }
-
   const Vtable* activeVtable() const {
     return vtable_.load(std::memory_order_acquire);
   }
 
-  void configure(Engine requested, int requested_fd, Engine fallback,
-                 int fallback_fd) {
+  void configure(const Engine& requested, int requested_fd,
+                 const Engine& fallback, int fallback_fd) {
     std::lock_guard<std::mutex> lock(mutex_);
     const Engine resolved =
-        Traits::isSupported(requested) ? requested : Traits::kDisable;
+        Traits::isSupported(requested) ? requested : Traits::disabled();
     const Engine resolved_fb =
-        (resolved != Traits::kDisable && Traits::isSupported(fallback) &&
+        (resolved != Traits::disabled() && Traits::isSupported(fallback) &&
          fallback != resolved)
             ? fallback
-            : Traits::kDisable;
+            : Traits::disabled();
     if (!finalized_ && !initializing_) {
       closeStagedFd(&primary_fd_);
       closeStagedFd(&fallback_fd_);
-      engine_.store(resolved, std::memory_order_release);
+      engine_ = resolved;
       fallback_engine_ = resolved_fb;
-      if (resolved != Traits::kDisable) {
+      if (resolved != Traits::disabled()) {
         primary_fd_ = adoptStagedFd(&requested_fd);
       }
-      if (resolved_fb != Traits::kDisable) {
+      if (resolved_fb != Traits::disabled()) {
         fallback_fd_ = adoptStagedFd(&fallback_fd);
       }
     }
@@ -244,7 +301,7 @@ class BackendSlot {
       closeStagedFd(&primary_fd_);
       closeStagedFd(&fallback_fd_);
       if (!finalized_) {
-        engine_.store(Traits::kDisable, std::memory_order_release);
+        engine_ = Traits::disabled();
         vtable_.store(nullptr, std::memory_order_release);
         finalized_ = true;
         done_.store(true, std::memory_order_release);
@@ -261,7 +318,7 @@ class BackendSlot {
     if (initializing_ && !finalized_) {
       closeStagedFd(&primary_fd_);
       closeStagedFd(&fallback_fd_);
-      engine_.store(Traits::kDisable, std::memory_order_release);
+      engine_ = Traits::disabled();
       vtable_.store(nullptr, std::memory_order_release);
       finalized_ = true;
       done_.store(true, std::memory_order_release);
@@ -282,8 +339,8 @@ class BackendSlot {
     } rec_guard{&acquiring_flag};
     acquiring_flag = true;
 
-    Engine requested = Traits::kDisable;
-    Engine fallback = Traits::kDisable;
+    Engine requested = Traits::disabled();
+    Engine fallback = Traits::disabled();
     StagedFd primary_fd{};
     StagedFd fallback_fd{};
     struct ScopedFds {
@@ -308,11 +365,11 @@ class BackendSlot {
       if (finalized_) {
         return vtable_.load(std::memory_order_acquire);
       }
-      requested = engine_.load(std::memory_order_acquire);
+      requested = engine_;
       fallback = fallback_engine_;
       primary_fd = primary_fd_;
       fallback_fd = fallback_fd_;
-      if (requested == Traits::kDisable) {
+      if (requested == Traits::disabled()) {
         primary_fd_ = StagedFd{};
         fallback_fd_ = StagedFd{};
         finalized_ = true;
@@ -330,7 +387,7 @@ class BackendSlot {
       ~InitGuard() {
         if (active) {
           std::lock_guard<std::mutex> lock(slot->mutex_);
-          slot->engine_.store(Traits::kDisable, std::memory_order_release);
+          slot->engine_ = Traits::disabled();
           slot->vtable_.store(nullptr, std::memory_order_release);
           slot->finalized_ = true;
           slot->done_.store(true, std::memory_order_release);
@@ -368,7 +425,7 @@ class BackendSlot {
 #endif
     }
 
-    if (!ready && fallback != Traits::kDisable && fallback != requested &&
+    if (!ready && fallback != Traits::disabled() && fallback != requested &&
         fallback_fd.fd >= 0) {
       LoadedPluginHandle<Vtable> fb{};
 #if defined(__cpp_exceptions)
@@ -401,14 +458,14 @@ class BackendSlot {
       LOGE("hook engines: selected %s %s=disable; %s unavailable in pid %d",
            ZNN_ANDROID_ABI, Traits::kindName(), Traits::engineName(requested),
            getpid());
-      chosen = Traits::kDisable;
+      chosen = Traits::disabled();
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
     primary_fd_ = StagedFd{};
     fallback_fd_ = StagedFd{};
     fd_guard.clear_global = false;
-    engine_.store(chosen, std::memory_order_release);
+    engine_ = chosen;
     vtable_.store(ready, std::memory_order_release);
     finalized_ = true;
     done_.store(true, std::memory_order_release);
@@ -425,9 +482,9 @@ class BackendSlot {
   bool initializing_ = false;
   StagedFd primary_fd_{};
   StagedFd fallback_fd_{};
-  Engine fallback_engine_ = Traits::kDisable;
+  Engine fallback_engine_ = Traits::disabled();
   std::atomic<bool> done_{false};
-  std::atomic<Engine> engine_{Traits::defaultEngine()};
+  Engine engine_ = Traits::disabled();
   std::atomic<const Vtable*> vtable_{nullptr};
 };
 

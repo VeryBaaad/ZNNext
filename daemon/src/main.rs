@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 #![deny(unsafe_code)]
@@ -43,6 +43,7 @@ mod mode;
 mod module_diagnostics;
 mod paths;
 mod plan;
+mod plugins;
 mod procfs;
 mod ptrace_ops;
 mod safe_boot;

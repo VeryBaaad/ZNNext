@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -942,29 +942,6 @@ impl Daemon {
         }
         if unreadable > 0 {
             self.state.status_reason = "cannot read the loader".to_owned();
-        }
-
-        let plugin_rel_paths: Vec<String> = self
-            .verified
-            .plugin_paths()
-            .filter(|rel| rel.ends_with(".so"))
-            .map(str::to_owned)
-            .collect();
-        for rel_path in plugin_rel_paths {
-            let Ok((_, bytes)) = self.verified.open_verified_file(&rel_path) else {
-                continue;
-            };
-            if let Some(align) = crate::elf::min_load_align_bytes(&bytes)
-                && align < page_size
-            {
-                let display = self.module_dir.join(&rel_path);
-                loge!(
-                    "hook plugin {} is only {align}-byte aligned, but this device uses {page_size}-byte pages",
-                    display.display()
-                );
-                self.state.status_reason =
-                    format!("hook plugin not {} KB aligned", page_size / 1024);
-            }
         }
     }
 

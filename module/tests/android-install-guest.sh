@@ -16,7 +16,7 @@
 # You should have received a copy of the GNU General Public License
 # along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
 #
-# Copyright (C) 2026 Rouyashiki Developers
+# Copyright (C) 2026 VeryBaaad
 
 set -e
 set -o standalone
@@ -27,6 +27,7 @@ mount -o bind "$work/adb" /data/adb
 
 BOOTMODE=true
 . "$work/util_functions.sh"
+curl() { return 1; }
 active=/data/adb/modules/zygisknextsu
 staged=/data/adb/modules_update/zygisknextsu
 config=/data/adb/zygisknextsu/config
@@ -113,22 +114,11 @@ check_payload() {
   test "$(stat -c '%s' "$2/machikado")" -eq 96
   if [ "$lib32" = "$lib64" ] || zip_has_member "$1" "lib/$lib32/libzn_loader.so"; then
     check_member "$1" "lib/$lib32/libzn_loader.so" "$2/lib/libzn_loader.so"
-    test -d "$2/lib/plugins"
+    test ! -e "$2/lib/plugins"
     test "$(stat -c '%u:%g:%a' "$2/lib/libzn_loader.so")" = 0:0:644
   fi
   check_member "$1" "lib/$lib64/libzn_loader.so" "$2/lib64/libzn_loader.so"
-  test -d "$2/lib64/plugins"
-  case $lib64 in
-    mips | mips64) ;;
-    armeabi)
-      check_member "$1" "lib/$lib64/plugins/libzn_plt_xhook.so" "$2/lib64/plugins/libzn_plt_xhook.so"
-      test "$(stat -c '%u:%g:%a' "$2/lib64/plugins/libzn_plt_xhook.so")" = 0:0:644
-      ;;
-    *)
-      check_member "$1" "lib/$lib64/plugins/libzn_plt_lsplt.so" "$2/lib64/plugins/libzn_plt_lsplt.so"
-      test "$(stat -c '%u:%g:%a' "$2/lib64/plugins/libzn_plt_lsplt.so")" = 0:0:644
-      ;;
-  esac
+  test ! -e "$2/lib64/plugins"
   check_member "$1" webroot/index.html "$2/webroot/index.html"
   test "$(stat -c '%u:%g:%a' "$2/webroot/index.html")" = 0:0:644
   test -z "$(find "$2" -type l)"

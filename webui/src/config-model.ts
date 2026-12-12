@@ -16,35 +16,14 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import type { HookConfig, HookEngineEntry, HookKind } from "./api/config";
 import { isActiveMode, type DaemonStatus } from "./api/daemon";
 import { t } from "./i18n";
-
-export const ENGINE_LABELS: Record<string, string> = {
-  dobby: "Dobby",
-  shadowhook: "ShadowHook",
-  rv64hook: "rv64hook",
-  and64inlinehook: "And64InlineHook",
-  "frida-gum": "Frida Gum",
-  hookzz: "HookZz",
-  whale: "Whale",
-  yukiihook: "yuki::ihook",
-  sandhook: "SandHook",
-  srxinlinehook: "srx_inline_hook",
-  lsplt: "LSPlt",
-  bytehook: "ByteHook",
-  xhook: "xHook",
-  plti: "PLTI",
-  plthook: "PLTHook",
-  yukiplt: "YukiPLT",
-  profilo: "Profilo",
-  srxhook: "srx_hook",
-  urhook: "UrHook",
-  baaadhook: "BaaadHook",
-};
+import { pluginOptionLabel, type HookPlugin } from "./api/plugin-model";
+import type { SystemInfo } from "./api/system";
 
 export interface HookRow {
   kind: HookKind;
@@ -64,6 +43,12 @@ export const HOOK_ROWS: HookRow[] = [
     kind: "hot-update",
     field: "hotUpdate",
     labelKey: "config.hotUpdate",
+    toggle: true,
+  },
+  {
+    kind: "plugin-updates",
+    field: "pluginUpdates",
+    labelKey: "config.pluginUpdates",
     toggle: true,
   },
   {
@@ -93,13 +78,19 @@ export function configRows<T>(
   return upper;
 }
 
-export function hookOptionLabel(kind: HookKind, id: string): string {
+export function hookOptionLabel(
+  kind: HookKind,
+  id: string,
+  plugins: HookPlugin[] = [],
+  system?: SystemInfo | null,
+): string {
   if (kind === "mode") return t(`config.mode.${id}`);
   if (kind === "debugdata") return t(`config.debugdata.${id}`);
   if (kind === "disable-zn") return t(`config.disableZn.${id}`);
   if (kind === "hot-update") return t(`config.hotUpdate.${id}`);
   if (id === "disable") return t("config.disable");
-  return ENGINE_LABELS[id] ?? id;
+  if (kind === "plugin-updates") return t(`config.pluginUpdates.${id}`);
+  return pluginOptionLabel(kind, id, plugins, system?.abi, system?.abilist);
 }
 
 export function activeModeLabel(

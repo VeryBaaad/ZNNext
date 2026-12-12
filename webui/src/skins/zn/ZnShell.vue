@@ -17,7 +17,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import "../../styles/zn.css";
@@ -29,6 +29,7 @@ import type { DaemonStatus } from "../../api/daemon";
 import type { ZnnModule } from "../../api/modules";
 import type { SystemInfo } from "../../api/system";
 import RefreshSection from "../../components/RefreshSection.vue";
+import PluginsCard from "../../components/PluginsCard.vue";
 import { t } from "../../i18n";
 import ZnAlert from "./ZnAlert.vue";
 import ZnConfigCard from "./ZnConfigCard.vue";
@@ -82,6 +83,9 @@ const failureRecordCount = computed(() =>
 
         <RefreshSection section="config">
           <ZnConfigCard v-if="props.config" :config="props.config" />
+        </RefreshSection>
+        <RefreshSection section="plugins">
+          <PluginsCard />
         </RefreshSection>
       </template>
 

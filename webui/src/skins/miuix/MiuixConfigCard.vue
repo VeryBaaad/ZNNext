@@ -17,7 +17,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import {
@@ -31,12 +31,7 @@ import { computed, ref } from "vue";
 
 import type { HookConfig, HookEngineEntry, HookKind } from "../../api/config";
 import { useAppActions } from "../../composables/app-actions";
-import {
-  configRows,
-  UI_ROW_LABEL_KEY,
-  hookOptionLabel,
-  uiModeLabel,
-} from "../../config-model";
+import { configRows, UI_ROW_LABEL_KEY, uiModeLabel } from "../../config-model";
 import type { HookRow } from "../../config-model";
 import { materialSeed } from "../../color/material-color";
 import { t } from "../../i18n";
@@ -67,7 +62,7 @@ const rows = computed<ConfigRow[]>(() => {
     label: t(row.labelKey),
     value: entry.value,
     ids: [...entry.options],
-    labels: entry.options.map((id) => hookOptionLabel(row.kind, id)),
+    labels: entry.options.map((id) => actions.hookOptionLabel(row.kind, id)),
     toggle: row.toggle,
   });
   const uiRow: ConfigRow = {

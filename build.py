@@ -29,7 +29,7 @@ VERSION_PATTERN = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
 MODULE_ID = "zygisknextsu"
 MODULE_NAME = "ZNNext"
 VER_NAME = "v2.23.0"
-UPDATE_URL = "https://raw.githubusercontent.com/Rouyashiki/ZNNext/refs/heads/update/update.json"
+UPDATE_URL = "https://raw.githubusercontent.com/VeryBaaad/ZNNext/refs/heads/update/update.json"
 
 MIN_KSU_VERSION = 10940
 MIN_KSUD_VERSION = 11425
@@ -894,7 +894,7 @@ def add_optimization_arguments(parser):
         dest="eh_frame_hdr",
         action="store_true",
         default=None,
-        help="emit .eh_frame_hdr on abort-only Rust targets (C++ loader/plugins always retain PT_GNU_EH_FRAME)",
+        help="emit .eh_frame_hdr on abort-only Rust targets (C++ loader always retains PT_GNU_EH_FRAME)",
     )
     group.add_argument(
         "--no-eh-frame-hdr",
@@ -1041,16 +1041,10 @@ def report_sizes(variants, abis):
         )
         for abi in abis:
             loader = loader_output(variant) / abi / "libzn_loader.so"
-            plugins_dir = loader_output(variant) / abi / "plugins"
             daemon = daemon_output(variant) / abi / "znnd"
             parts = []
             if loader.is_file():
                 parts.append(f"loader {loader.stat().st_size}")
-            if plugins_dir.is_dir():
-                plugins = sorted(plugins_dir.glob("libzn_*.so"))
-                if plugins:
-                    total = sum(plugin.stat().st_size for plugin in plugins)
-                    parts.append(f"plugins {len(plugins)} ({total})")
             if daemon.is_file():
                 parts.append(f"daemon {daemon.stat().st_size}")
             if parts:

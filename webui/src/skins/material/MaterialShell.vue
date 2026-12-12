@@ -17,7 +17,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 import "./elements";
@@ -29,6 +29,7 @@ import type { DaemonStatus } from "../../api/daemon";
 import type { ZnnModule } from "../../api/modules";
 import type { SystemInfo } from "../../api/system";
 import RefreshSection from "../../components/RefreshSection.vue";
+import PluginsCard from "../../components/PluginsCard.vue";
 import { themeScheme } from "../../theme";
 import MaterialConfigCard from "./MaterialConfigCard.vue";
 import MaterialEmptyCard from "./MaterialEmptyCard.vue";
@@ -88,6 +89,9 @@ watch(
       </RefreshSection>
       <RefreshSection section="config">
         <MaterialConfigCard v-if="props.config" :config="props.config" />
+      </RefreshSection>
+      <RefreshSection section="plugins">
+        <PluginsCard />
       </RefreshSection>
       <RefreshSection section="modules">
         <MaterialModulesCard v-if="props.modules" :modules="props.modules" />

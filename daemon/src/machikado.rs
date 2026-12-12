@@ -16,7 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
  *
- * Copyright (C) 2026 Rouyashiki Developers
+ * Copyright (C) 2026 VeryBaaad
  */
 
 use std::collections::BTreeMap;
@@ -60,15 +60,7 @@ const UNSIGNED_ROOT_ALLOWLIST: [&str; 6] = [
     "update",
 ];
 
-const ALLOWED_DIRECTORIES: [&str; 7] = [
-    "bin",
-    "lib",
-    "lib/plugins",
-    "lib64",
-    "lib64/plugins",
-    "webroot",
-    "licenses",
-];
+const ALLOWED_DIRECTORIES: [&str; 5] = ["bin", "lib", "lib64", "webroot", "licenses"];
 
 #[derive(Debug)]
 pub(crate) struct VerifiedModule {
@@ -80,18 +72,6 @@ pub(crate) struct VerifiedModule {
 impl VerifiedModule {
     pub(crate) fn has_file(&self, relative_path: &str) -> bool {
         self.digests.contains_key(relative_path)
-    }
-
-    pub(crate) fn has_plugin(&self, is_64: bool, soname: &str) -> bool {
-        let key = format!("{}/plugins/{soname}", if is_64 { "lib64" } else { "lib" });
-        self.digests.contains_key(&key)
-    }
-
-    pub(crate) fn plugin_paths(&self) -> impl Iterator<Item = &str> {
-        self.digests
-            .keys()
-            .map(String::as_str)
-            .filter(|path| path.starts_with("lib64/plugins/") || path.starts_with("lib/plugins/"))
     }
 
     pub(crate) fn open_verified_file(&self, relative_path: &str) -> io::Result<(File, Vec<u8>)> {
@@ -142,17 +122,11 @@ impl VerifiedModule {
         };
         self.open_verified_file(key).map(|(_, bytes)| bytes)
     }
-
-    pub(crate) fn plugin_content(&self, is_64: bool, soname: &str) -> io::Result<Vec<u8>> {
-        let key = format!("{}/plugins/{soname}", if is_64 { "lib64" } else { "lib" });
-        self.open_verified_file(&key).map(|(_, bytes)| bytes)
-    }
 }
 
 struct TreeScan {
     machikado: Option<Vec<u8>>,
     entries: Vec<FileEntry>,
-    has_lib64_plugins_dir: bool,
 }
 
 fn with_path(path: &str, error: io::Error) -> io::Error {
@@ -206,8 +180,6 @@ fn is_orphan_prop_temp(relative_path: &str) -> bool {
 fn is_signed_candidate_file(relative_path: &str) -> bool {
     REQUIRED_SIGNED_FILES.contains(&relative_path)
         || OPTIONAL_SIGNED_FILES.contains(&relative_path)
-        || relative_path.starts_with("lib/plugins/")
-        || relative_path.starts_with("lib64/plugins/")
         || relative_path.starts_with("webroot/")
 }
 
@@ -242,9 +214,6 @@ fn walk_dir(dir_fd: BorrowedFd<'_>, prefix: &str, scan: &mut TreeScan) -> io::Re
                         io::ErrorKind::InvalidData,
                         format!("{relative_path}: unexpected directory in module tree"),
                     ));
-                }
-                if relative_path == "lib64/plugins" {
-                    scan.has_lib64_plugins_dir = true;
                 }
                 let child_fd = raw_fs::openat_dir_nofollow(dir_fd, &name)
                     .map_err(|error| with_path(&relative_path, error))?;
@@ -295,7 +264,6 @@ fn collect_verified_tree(root_fd: BorrowedFd<'_>) -> io::Result<(Vec<u8>, Vec<Fi
     let mut scan = TreeScan {
         machikado: None,
         entries: Vec::new(),
-        has_lib64_plugins_dir: false,
     };
     walk_dir(root_fd, "", &mut scan)?;
     scan.entries
@@ -312,12 +280,6 @@ fn collect_verified_tree(root_fd: BorrowedFd<'_>) -> io::Result<(Vec<u8>, Vec<Fi
                 io::Error::from_raw_os_error(libc::ENOENT),
             ));
         }
-    }
-    if !scan.has_lib64_plugins_dir {
-        return Err(with_path(
-            "lib64/plugins",
-            io::Error::from_raw_os_error(libc::ENOENT),
-        ));
     }
     let Some(machikado) = scan.machikado else {
         return Err(with_path(
@@ -427,8 +389,8 @@ mod tests {
 
     fn populate_valid_tree(module: &Path) {
         fs::create_dir_all(module.join("bin")).unwrap();
-        fs::create_dir_all(module.join("lib/plugins")).unwrap();
-        fs::create_dir_all(module.join("lib64/plugins")).unwrap();
+        fs::create_dir_all(module.join("lib")).unwrap();
+        fs::create_dir_all(module.join("lib64")).unwrap();
         fs::create_dir_all(module.join("webroot/assets")).unwrap();
         fs::create_dir_all(module.join("licenses")).unwrap();
 
@@ -438,8 +400,6 @@ mod tests {
         fs::write(module.join("module.prop.orig"), b"version=2.0.0\n").unwrap();
         fs::write(module.join("bin/znnd32"), b"znnd32").unwrap();
         fs::write(module.join("lib/libzn_loader.so"), b"loader32").unwrap();
-        fs::write(module.join("lib64/plugins/libzn_inline_dobby.so"), b"p64").unwrap();
-        fs::write(module.join("lib/plugins/libzn_inline_dobby.so"), b"p32").unwrap();
         fs::write(module.join("webroot/index.html"), b"<html/>").unwrap();
         fs::write(module.join("webroot/assets/app.js"), b"js").unwrap();
 
@@ -624,9 +584,10 @@ mod tests {
         assert_eq!(verified.loader_content(false).unwrap(), b"loader32");
         assert_eq!(
             verified
-                .plugin_content(true, "libzn_inline_dobby.so")
+                .open_verified_file("webroot/assets/app.js")
+                .map(|(_, bytes)| bytes)
                 .unwrap(),
-            b"p64"
+            b"js"
         );
         assert!(verified.open_verified_exec("bin/znnd32").is_ok());
 
@@ -636,12 +597,13 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("digest mismatch"));
 
-        // Atomic rename replacement of a plugin must also fail SHA-256 check.
-        let staged = clean.join("lib64/plugins/.swap.so");
-        fs::write(&staged, b"evil-plugin").unwrap();
-        fs::rename(&staged, clean.join("lib64/plugins/libzn_inline_dobby.so")).unwrap();
+        // Atomic replacement of a signed asset must also fail SHA-256 check.
+        let staged = clean.join("webroot/assets/.swap.js");
+        fs::write(&staged, b"evil-asset").unwrap();
+        fs::rename(&staged, clean.join("webroot/assets/app.js")).unwrap();
         let err = verified
-            .plugin_content(true, "libzn_inline_dobby.so")
+            .open_verified_file("webroot/assets/app.js")
+            .map(|(_, bytes)| bytes)
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
