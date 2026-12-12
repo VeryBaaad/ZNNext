@@ -313,6 +313,11 @@ void hookAtforkChild() {
 
 int pltHook(void* base, const char* symbol, void* hook, void** original) {
   if (!base || !symbol || !hook) return ZN_FAILED;
+  if (original && reinterpret_cast<uintptr_t>(original) % alignof(void*) != 0) {
+    LOGE("pltHook %s rejected misaligned original pointer %p", symbol,
+         reinterpret_cast<void*>(original));
+    return ZN_FAILED;
+  }
 #if defined(__cpp_exceptions)
   try {
 #endif
