@@ -1277,10 +1277,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         hook_cpp = (ROOT / "loader" / "src" / "api" / "hook.cpp").read_text(
             encoding="utf-8"
         )
-        self.assertIn(
-            "const bool can_chain = znn::hook::inlineBackendSupportsChaining();",
-            hook_cpp,
-        )
+        self.assertIn("inlineHookChainingEnabled()", hook_cpp)
         self.assertIn("if (!can_chain || it->second.unhooking_count > 0 ||", hook_cpp)
 
         max_settings = znn.optimize.profile_settings(znn.optimize.PROFILE_MAX)
