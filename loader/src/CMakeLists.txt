@@ -86,11 +86,39 @@ set(ZNN_LOADER_SOURCES
     hyos/runtime.cpp
     ipc/channel.cpp
     module/plan.cpp
+    module/linker.cpp
     module/loader.cpp
 )
 
 add_library(zn_loader SHARED ${ZNN_LOADER_SOURCES})
 target_compile_definitions(zn_loader PRIVATE ZNN_ANDROID_ABI="${ANDROID_ABI}")
+
+set(ZNN_CSOLOADER_ABIS arm64-v8a armeabi-v7a x86 x86_64)
+if (ANDROID_ABI IN_LIST ZNN_CSOLOADER_ABIS)
+    add_subdirectory(external/csoloader)
+    target_compile_options(csoloader PRIVATE
+        "SHELL:-include stdint.h"
+        "SHELL:-include stddef.h"
+    )
+    # Keep CSOLoader's supported relocation and TLS handling, while leaving
+    # unsupported dlfcn calls such as dlsym(RTLD_DEFAULT) to the system linker.
+    target_compile_definitions(zn_loader PRIVATE ZNN_HAS_CSOLOADER)
+    target_link_libraries(zn_loader PRIVATE csoloader)
+endif ()
+
+if (ZNN_YUKI_HELPER_ASM AND EXISTS "${ZNN_YUKI_HELPER_ASM}")
+    if (ANDROID_ABI STREQUAL "arm64-v8a" OR
+        ANDROID_ABI STREQUAL "armeabi-v7a" OR
+        ANDROID_ABI STREQUAL "x86" OR
+        ANDROID_ABI STREQUAL "x86_64" OR
+        ANDROID_ABI STREQUAL "riscv64")
+        target_compile_definitions(zn_loader PRIVATE ZNN_HAS_YUKILINKER)
+    endif ()
+    enable_language(ASM)
+    set_source_files_properties("${ZNN_YUKI_HELPER_ASM}" PROPERTIES LANGUAGE ASM)
+    target_sources(zn_loader PRIVATE "${ZNN_YUKI_HELPER_ASM}")
+endif ()
+
 target_include_directories(zn_loader PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/include

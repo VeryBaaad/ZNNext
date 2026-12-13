@@ -32,6 +32,7 @@ export interface HookConfig {
   pltHook: HookEngineEntry;
   pltHook32?: HookEngineEntry;
   mode: HookEngineEntry;
+  linker: HookEngineEntry;
   debugdata: HookEngineEntry;
   disableZn: HookEngineEntry;
   hotUpdate: HookEngineEntry;
@@ -45,6 +46,7 @@ export type HookKind =
   | "plt"
   | "plt32"
   | "mode"
+  | "linker"
   | "debugdata"
   | "disable-zn"
   | "hot-update"
@@ -67,6 +69,7 @@ interface LegacyHookConfig {
   pltHook: HookEngineEntry;
   pltHook32?: HookEngineEntry;
   mode: HookEngineEntry;
+  linker?: HookEngineEntry;
   debugdata: HookEngineEntry;
   disableZn?: HookEngineEntry;
   hotUpdate?: HookEngineEntry;
@@ -89,6 +92,11 @@ const DEFAULT_CHAIN_INLINE_HOOK: HookEngineEntry = {
   options: ["true", "false"],
 };
 
+const DEFAULT_LINKER: HookEngineEntry = {
+  value: "dynamic",
+  options: ["dynamic", "csoloader", "yukilinker"],
+};
+
 function isHookConfig(value: unknown): value is LegacyHookConfig {
   if (typeof value !== "object" || value === null) return false;
   const config = value as Record<string, unknown>;
@@ -99,6 +107,7 @@ function isHookConfig(value: unknown): value is LegacyHookConfig {
     isHookEngineEntry(config.pltHook) &&
     (config.pltHook32 === undefined || isHookEngineEntry(config.pltHook32)) &&
     isHookEngineEntry(config.mode) &&
+    (config.linker === undefined || isHookEngineEntry(config.linker)) &&
     isHookEngineEntry(config.debugdata) &&
     (config.disableZn === undefined || isHookEngineEntry(config.disableZn)) &&
     (config.hotUpdate === undefined || isHookEngineEntry(config.hotUpdate)) &&
@@ -117,6 +126,7 @@ function parseHookConfig(raw: unknown): HookConfig {
     pltHook: raw.pltHook,
     pltHook32: raw.pltHook32,
     mode: raw.mode,
+    linker: raw.linker ?? DEFAULT_LINKER,
     debugdata: raw.debugdata,
     disableZn: raw.disableZn ?? DEFAULT_DISABLE_ZN,
     hotUpdate: raw.hotUpdate ?? DEFAULT_HOT_UPDATE,

@@ -1,0 +1,6 @@
+{
+  global:
+    znn_yukilinker_*;
+  local:
+    *;
+};

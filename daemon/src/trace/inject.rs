@@ -464,6 +464,7 @@ impl Daemon {
             &tracee.plan_engines.plt_engine,
             &tracee.plan_engines.plt_fallback_engine,
             &tracee.plan_engines.debugdata,
+            &tracee.plan_engines.linker,
             &tracee.modules,
         ) {
             loge!(
@@ -579,6 +580,7 @@ impl Daemon {
             plt_fd: -1,
             plt_fallback_fd: -1,
             debugdata: settings.debugdata,
+            linker: settings.linker,
             allow_inline_chain: settings.chain_inline_hook == config::CHAIN_INLINE_HOOK_TRUE,
         };
     }
@@ -635,6 +637,7 @@ impl Daemon {
             plt_fd: tracee.plan_engines.plt_fd,
             plt_fallback_fd: tracee.plan_engines.plt_fallback_fd,
             debugdata: tracee.plan_engines.debugdata.clone(),
+            linker: tracee.plan_engines.linker.clone(),
             options: if tracee.plan_engines.allow_inline_chain {
                 plan::PLAN_ALLOW_INLINE_CHAIN
             } else {

@@ -58,9 +58,9 @@ const STOP_ATTEMPTS: u32 = 600;
 
 const START_TIMEOUT: Duration = Duration::from_secs(4);
 
-const USAGE: &str = "usage: znnd --ctl <status|system|modules|backends|plugins|plugin-install <FILE> <REPOSITORY> <ABI> <LIB> <VERSION_CODE>|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>|apply-zn [wait]|start|restart|rescan|exit>";
+const USAGE: &str = "usage: znnd --ctl <status|system|modules|backends|plugins|plugin-install <FILE> <REPOSITORY> <ABI> <LIB> <VERSION_CODE>|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>|apply-zn [wait]|start|restart|rescan|exit>";
 
-const CONFIG_SET_USAGE: &str = "usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>";
+const CONFIG_SET_USAGE: &str = "usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>";
 
 pub fn command() -> ClapCommand {
     ClapCommand::new("znnd")
@@ -86,7 +86,7 @@ pub fn command() -> ClapCommand {
                        config, config-export, \
                        config-diff [JSON] and config-import [JSON] (default to stdin), \
                        config-reset (restore device defaults), config-undo (undo the last change), \
-                       config-set <inline|inline32|plt|plt32|mode|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> \
+                       config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> \
                        <value>, apply-zn [wait], start, restart, rescan or exit.",
                 ),
         )
