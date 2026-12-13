@@ -122,13 +122,40 @@ void retryRetainedYukiStates() {
   }
 }
 
-int createYukiMemfd() {
+using AshmemCreateRegionFn = int (*)(const char*, size_t);
+
+AshmemCreateRegionFn resolveAshmemCreateRegion() {
+  static void* library = nullptr;
+  static AshmemCreateRegionFn function = nullptr;
+  if (function) return function;
+  function = reinterpret_cast<AshmemCreateRegionFn>(
+      dlsym(RTLD_DEFAULT, "ashmem_create_region"));
+  if (function) return function;
+  for (const char* name : {"libcutils.so", "libutils.so"}) {
+    library = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+    if (!library) continue;
+    function = reinterpret_cast<AshmemCreateRegionFn>(
+        dlsym(library, "ashmem_create_region"));
+    if (function) return function;
+    dlclose(library);
+    library = nullptr;
+  }
+  return nullptr;
+}
+
+int createYukiBackingFd(size_t size) {
 #if defined(SYS_memfd_create)
-  return static_cast<int>(
+  const int memfd = static_cast<int>(
       syscall(SYS_memfd_create, "znn-yukilinker", MFD_CLOEXEC));
-#else
-  return -1;
+  if (memfd >= 0) return memfd;
 #endif
+  const auto ashmem_create_region = resolveAshmemCreateRegion();
+  if (!ashmem_create_region) return -1;
+  const int fd = ashmem_create_region("znn-yukilinker", size);
+  if (fd < 0) return -1;
+  const int flags = fcntl(fd, F_GETFD);
+  if (flags >= 0) fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+  return fd;
 }
 
 bool loadYukiApi() {
@@ -140,13 +167,13 @@ bool loadYukiApi() {
     return true;
   }
 
-  const int fd = createYukiMemfd();
-  if (fd < 0) {
-    LOGE("YukiLinker backend memfd creation failed");
-    return false;
-  }
   const size_t size =
       static_cast<size_t>(znn_yuki_backend_end - znn_yuki_backend_start);
+  const int fd = createYukiBackingFd(size);
+  if (fd < 0) {
+    LOGE("YukiLinker backend anonymous fd creation failed");
+    return false;
+  }
   size_t written = 0;
   while (written < size) {
     const ssize_t count =

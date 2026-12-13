@@ -47,7 +47,7 @@ This module enables code injection into any process forked from `init`.
 
 ### Compatibility
 
-ZNNext supports Android 5 and above.
+ZNNext requires Android 5.0 or later with a Linux kernel 3.4 or later.
 
 Supported ABIs: arm64-v8a, armeabi-v7a, armeabi, x86_64, x86, riscv64, mips64, mips
 

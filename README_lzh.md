@@ -47,7 +47,7 @@ ZNNext 者，開源之 Magisk 模塊也，所以行 Zygisk Next API，既期躬�
 
 ### 容
 
-ZNNext 施於 Android 5 以上。
+ZNNext 需 Android 5.0 以上，且 Linux 內核版本爲 3.4 以上。
 
 所容之架：arm64-v8a、armeabi-v7a、armeabi、x86_64、x86、riscv64、mips64、mips
 

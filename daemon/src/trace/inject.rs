@@ -29,7 +29,9 @@ use crate::log::{loge, logi, logw};
 use crate::maps;
 use crate::plan::{self, Plan, PlanModule};
 use crate::procfs;
-use crate::ptrace_ops::{read_c_string, read_registers, setup_call, write_memory, write_registers};
+use crate::ptrace_ops::{
+    read_c_string, read_memory, read_registers, setup_call, write_memory, write_registers,
+};
 use crate::sys;
 use crate::sys::Pid;
 use crate::sys::page;
@@ -37,7 +39,8 @@ use crate::sys::ptrace;
 use crate::targets;
 
 use super::{
-    FilePurpose, PlanEngines, PluginSlot, Progress, StagedPlugin, State, Tracee, release_tracee,
+    FilePurpose, FileStage, PlanEngines, PluginSlot, Progress, StagedPlugin, State, Tracee,
+    release_tracee,
 };
 
 const STACK_MASK: usize = !0xF;
@@ -80,6 +83,12 @@ impl Daemon {
         };
         tracee.file_name = name.into_bytes();
         tracee.file_name.push(0);
+        tracee.file_size = match purpose {
+            FilePurpose::Loader => page::round_up(tracee.content.len()),
+            FilePurpose::Plugin | FilePurpose::Module => {
+                page::round_up(tracee.module_content.len())
+            }
+        };
 
         self.start_memfd(pid, tracee, regs)
     }
@@ -93,6 +102,7 @@ impl Daemon {
             tracee.syscall_address = syscall_address;
         }
         let syscall_address = tracee.syscall_address;
+        tracee.file_stage = FileStage::Memfd;
         let Some(name_address) = push_bytes(pid, &mut regs, &tracee.file_name) else {
             loge!("failed to write the memfd name below the stack for pid {pid}");
             return false;
@@ -122,24 +132,85 @@ impl Daemon {
 
     pub(super) fn trap_file(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
         let Ok(regs) = read_registers(pid, tracee.arch) else {
-            return self.abort(pid, tracee, "failed to get regs after memfd_create");
+            return self.abort(
+                pid,
+                tracee,
+                "failed to get regs after anonymous file creation",
+            );
         };
 
-        let fd = regs.return_value() as i32;
-        if fd < 0 {
+        if tracee.file_stage == FileStage::ErrnoRead {
+            return self.trap_memfd_errno(pid, tracee, regs);
+        }
+        let result = regs.signed_return_value();
+        if tracee.file_stage == FileStage::AshmemCreate {
+            if result < 0 {
+                return self.give_up(pid, tracee, "ashmem creation failed");
+            }
+            let fd = result as i32;
+            tracee.file_fd = fd;
+            tracee.remote_fds.push(fd);
+            return self.file_ready(pid, tracee, regs);
+        }
+        if result < 0 {
+            if tracee.file_stage == FileStage::Memfd {
+                if is_raw_memfd_unsupported(result) && self.start_ashmem(pid, tracee, regs) {
+                    ptrace::cont(pid, None);
+                    return Progress::Tracing;
+                }
+                if result == -1 && self.start_memfd_errno_read(pid, tracee, regs) {
+                    ptrace::cont(pid, None);
+                    return Progress::Tracing;
+                }
+            }
             let purpose = match tracee.file_purpose {
                 FilePurpose::Loader => "the loader",
                 FilePurpose::Plugin => "a hook plugin library",
                 FilePurpose::Module => "a module library",
             };
             let reason = format!("memfd_create failed while preparing {purpose}");
-            loge!("pid {pid}: {reason} (return value {fd})");
+            loge!("pid {pid}: {reason} (return value {result})");
             return self.give_up(pid, tracee, &reason);
         }
 
+        let fd = result as i32;
         tracee.file_fd = fd;
         tracee.remote_fds.push(fd);
         self.file_ready(pid, tracee, regs)
+    }
+
+    fn start_memfd_errno_read(&self, pid: Pid, tracee: &mut Tracee, mut regs: Regs) -> bool {
+        let Some(errno_function) = resolve_errno(pid) else {
+            return false;
+        };
+        tracee.file_stage = FileStage::ErrnoRead;
+        self.arm_call(pid, tracee, &mut regs, errno_function, &[])
+    }
+
+    fn trap_memfd_errno(&mut self, pid: Pid, tracee: &mut Tracee, regs: Regs) -> Progress {
+        let errno_address = regs.return_value();
+        let mut errno_bytes = [0u8; std::mem::size_of::<libc::c_int>()];
+        if errno_address == 0 || !read_memory(pid, errno_address, &mut errno_bytes) {
+            return self.give_up(pid, tracee, "cannot read memfd_create errno");
+        }
+        let errno = i32::from_ne_bytes(errno_bytes);
+        if is_memfd_unsupported_errno(errno) && self.start_ashmem(pid, tracee, regs) {
+            ptrace::cont(pid, None);
+            return Progress::Tracing;
+        }
+        self.give_up(pid, tracee, "memfd_create failed")
+    }
+
+    fn start_ashmem(&self, pid: Pid, tracee: &mut Tracee, mut regs: Regs) -> bool {
+        let Some(ashmem_create_region) = resolve_ashmem_create_region(pid) else {
+            return false;
+        };
+        let Some(name_address) = push_bytes(pid, &mut regs, &tracee.file_name) else {
+            return false;
+        };
+        let arguments = [name_address, tracee.file_size];
+        tracee.file_stage = FileStage::AshmemCreate;
+        self.arm_call(pid, tracee, &mut regs, ashmem_create_region, &arguments)
     }
 
     fn file_ready(&mut self, pid: Pid, tracee: &mut Tracee, regs: Regs) -> Progress {
@@ -804,6 +875,20 @@ impl Daemon {
     }
 }
 
+fn is_raw_memfd_unsupported(value: i64) -> bool {
+    value == -(libc::ENOSYS as i64)
+        || value == -(libc::EINVAL as i64)
+        || value == -(libc::EOPNOTSUPP as i64)
+        || value == -(libc::ENOTSUP as i64)
+}
+
+fn is_memfd_unsupported_errno(value: i32) -> bool {
+    value == libc::ENOSYS
+        || value == libc::EINVAL
+        || value == libc::EOPNOTSUPP
+        || value == libc::ENOTSUP
+}
+
 fn push_bytes(pid: Pid, regs: &mut Regs, bytes: &[u8]) -> Option<usize> {
     let address = regs.sp().wrapping_sub(bytes.len() + STACK_SCRATCH) & STACK_MASK;
     if !write_memory(pid, address, bytes) {
@@ -827,6 +912,11 @@ fn resolve_symbol(pid: Pid, basename: &str, symbol: &str) -> Option<usize> {
     let (base, path) = find_library(pid, basename)?;
     let address = elf::symbol_address(Path::new(&path), base, symbol);
     (address != 0).then_some(address)
+}
+
+fn resolve_ashmem_create_region(pid: Pid) -> Option<usize> {
+    resolve_symbol(pid, "libcutils.so", "ashmem_create_region")
+        .or_else(|| resolve_symbol(pid, "libutils.so", "ashmem_create_region"))
 }
 
 fn resolve_dlopen_ext(pid: Pid) -> Option<usize> {
@@ -873,4 +963,54 @@ fn resolve_dlerror(pid: Pid) -> Option<usize> {
 
 fn resolve_syscall(pid: Pid) -> Option<usize> {
     resolve_symbol(pid, "libc.so", "syscall")
+}
+
+fn resolve_errno(pid: Pid) -> Option<usize> {
+    resolve_symbol(pid, "libc.so", "__errno")
+        .or_else(|| resolve_symbol(pid, "libc.so", "__errno_location"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arch::Arch;
+
+    #[test]
+    fn recognizes_libc_and_raw_memfd_errors_on_each_register_width() {
+        for arch in [
+            Arch::Arm32,
+            Arch::Arm64,
+            Arch::X86,
+            Arch::X86_64,
+            Arch::Mips,
+            Arch::Mips64,
+            Arch::Riscv64,
+        ] {
+            let mut regs = Regs::new(arch);
+            regs.set_return_value((-1i64) as usize);
+            assert_eq!(regs.signed_return_value(), -1, "{arch:?}");
+            assert!(is_memfd_unsupported_errno(libc::ENOSYS));
+
+            regs.set_return_value((-(libc::ENOSYS as i64)) as usize);
+            assert!(
+                is_raw_memfd_unsupported(regs.signed_return_value()),
+                "{arch:?}"
+            );
+
+            regs.set_return_value((-(libc::EINVAL as i64)) as usize);
+            assert!(
+                is_raw_memfd_unsupported(regs.signed_return_value()),
+                "{arch:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_successful_memfd_return_values() {
+        let mut regs = Regs::new(Arch::Arm32);
+        regs.set_return_value(3);
+        assert!(!is_raw_memfd_unsupported(regs.signed_return_value()));
+        assert!(is_memfd_unsupported_errno(libc::ENOSYS));
+        assert!(!is_memfd_unsupported_errno(libc::EPERM));
+    }
 }
