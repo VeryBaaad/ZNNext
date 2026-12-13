@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "api/api.h"
+#include "hook/engine.h"
 #include "hook/inline.h"
 #include "hook/plt.h"
 #include "log.h"
