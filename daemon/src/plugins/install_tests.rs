@@ -69,6 +69,10 @@ impl Fixture {
             &self.root(),
         )
     }
+
+    fn install_auto(&self, bytes: &[u8]) -> io::Result<Plugin> {
+        install_into_auto(&self.source(bytes), &self.root())
+    }
 }
 
 impl Drop for Fixture {
@@ -156,6 +160,18 @@ fn downloaded_image_must_match_requested_architecture_abi_kind_id_repository_and
         assert!(install_into(&source, REPOSITORY, abi, lib, version, &fixture.root()).is_err());
         assert!(!fixture.root().exists());
     }
+}
+
+#[test]
+fn metadata_can_supply_install_arguments_automatically() {
+    let fixture = Fixture::new();
+    let image = plugin(2);
+    let installed = fixture.install_auto(&image).unwrap();
+    assert_eq!(installed.metadata.repository, REPOSITORY);
+    assert_eq!(installed.metadata.abi, ABI);
+    assert_eq!(installed.metadata.version_code, 2);
+    assert_eq!(installed.lib, LIB);
+    assert_eq!(fs::read(fixture.library()).unwrap(), image);
 }
 
 #[test]

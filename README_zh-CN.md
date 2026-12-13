@@ -72,17 +72,19 @@ python3 build.py zipRelease --abis riscv64
 
 官方插件仓库：[ZNNPlugins](https://github.com/ZNNPlugins)。
 
-主模块 ZIP 的 `lib/` 和 `lib64/` 只包含 `libzn_loader.so`；Hook 引擎独立构建，不随主模块打包。插件按 ABI 放在 `/data/adb/zygisknextsu/plugins/<ABI>/`，文件名为 `libinline_<id>.so` 或 `libplt_<id>.so`。没有插件时对应 Hook 功能关闭，ZN 模块的加载机制仍由主模块提供。
+安装新的 Hook 引擎有以下两种方式：
 
-当 `/data/adb/zygisknextsu/plugins/` 中没有任何 `.so` 插件时，安装脚本会从各插件仓库的 GitHub Latest Release（`releases/latest/download/`）下载 Dobby 和 YukiPLT；riscv64 使用 rv64hook 替代 Dobby。脚本按已安装的 loader ABI 安装，已有任何插件时不补装或更新。ABI 不受支持、缺少 `curl`、下载或校验失败时会提示原因，主模块仍可继续安装，也可随后手动安装插件。
+#### 1. 手动安装
 
-每个引擎的独立仓库位于 `plugins/plugin_<id>/`，包含自身上游 Git submodule 和 CMake 构建入口；该目录用于分别推送新仓库，主模块构建不访问它们。仓库地址和可选 `UpdateUrl` 在各插件配置中填写，版本号取该插件仓库的 Git commit count。
+将插件 ELF 文件放入 `/data/adb/zygisknextsu/plugins/<ABI>/`，目录权限设置为 `0755`，库文件权限设置为 `0644`。
 
-WebUI 的“插件”卡片展示 ELF 内的名称、文件名、版本、仓库链接和 License 原文（支持 SPDX 或 `GPLv3` 等自由文本）。插件还导出 `znn_plugin_query` 用于运行时查询，同一份 CMake 配置同时生成两种元信息。“检查插件更新”默认关闭；启用后读取更新 JSON（`version`、`versionCode`、`libUrl[ABI][kind]` 和可选的 `changelog`，其中 `kind` 为 `inline` 或 `plt`），成功结果缓存 6 小时、失败缓存 15 分钟。更新只比较 `versionCode`，与托管平台和 release 名称无关，并仅提供与已安装插件的 ABI 和 Hook 类型匹配的库。
+#### 2. 使用命令安装
 
-插件 Releases 提供独立的 `libinline_<id>-<ABI>.so` 或 `libplt_<id>-<ABI>.so`。如需手动安装，下载所需 Android ABI 的库，去掉文件名中的 `-<ABI>` 后缀，再以 root 权限复制到 `/data/adb/zygisknextsu/plugins/<ABI>/`，目录不存在时先创建。例如，将 `libinline_dobby-arm64-v8a.so` 放为 `/data/adb/zygisknextsu/plugins/arm64-v8a/libinline_dobby.so`。若同时需要 `arm64-v8a` 和 `armeabi-v7a`，须分别放入各自的 ABI 目录。目录权限设为 `0755`，库文件权限设为 `0644`。
+运行：
 
-也可在已安装的模块目录中使用 `bin/znnd --ctl plugin-install <库文件.so> <仓库URL> <ABI> <库文件名> <versionCode>`。安装器核验 ELF 内的 ABI、库名、仓库和精确版本号后原子写入，不会运行安装脚本。更新从新注入的进程生效；已经加载的引擎不会在运行中被替换。
+```sh
+/data/adb/modules/zygisknextsu/bin/znnd --ctl plugin-install <库文件.so>
+```
 
 ---
 

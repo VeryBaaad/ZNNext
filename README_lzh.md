@@ -72,17 +72,19 @@ python3 build.py zipRelease --abis riscv64
 
 官方插件倉庫：[ZNNPlugins](https://github.com/ZNNPlugins)。
 
-主模 ZIP 之 `lib/`、`lib64/` 唯含 `libzn_loader.so`；Hook 引擎各自編成，不附於主模之包。插件依 Android ABI 分置於 `/data/adb/zygisknextsu/plugins/<ABI>/`，名為 `libinline_<id>.so` 或 `libplt_<id>.so`。無相應插件，則其 Hook 功能不啟；ZN 模塊仍由主模載入。
+安置 Hook 引擎有二法：
 
-若 `/data/adb/zygisknextsu/plugins/` 中全無 `.so` 插件，安裝腳本自各倉庫 GitHub Latest Release（`releases/latest/download/`）取 Dobby 與 YukiPLT；riscv64 則以 rv64hook 代 Dobby。依已置 loader 之 ABI 各安其庫；已有任一插件，則不補置、不更新。ABI 未受支持、缺 `curl`，或下載、校驗有失，皆告其故而續安主模，亦可後手置插件。
+#### 1. 手動安置
 
-各 `plugins/plugin_<id>/` 皆獨立倉庫，自具上游 Git submodule 及 CMake 編譯入口，主模不編之。諸倉庫須各自克隆；克隆本倉庫不兼取之。倉庫地址與可選之 `UpdateUrl` 設於各插件配置；`versionCode` 取該倉庫之 Git 提交數。
+將插件 ELF 文件置於 `/data/adb/zygisknextsu/plugins/<ABI>/`，目錄權限設 `0755`，庫文件權限設 `0644`。
 
-WebUI「插件」卡片讀 ELF 所藏之名、檔名、版本、倉庫與 License 原文，License 可用 SPDX，亦可用 `GPLv3` 等文字。插件兼導出 `znn_plugin_query` 以供運行時查詢；此二者之元信息皆由同一 CMake 配置生成。「檢查插件更新」初不啟；啟之，則讀更新 JSON（`version`、`versionCode`、`libUrl[ABI][kind]` 及可選之 `changelog`）。查成則緩存六小時，失敗則十五分。更新唯較 `versionCode`，不拘託管之所與發布之名，且唯取已裝插件之 ABI 與 inline／PLT 類別相合者。
+#### 2. 以命令安置
 
-發布之庫名含 ABI，如 `libinline_<id>-<ABI>.so`、`libplt_<id>-<ABI>.so`。按需亦可手置之：下載所需架構之庫，去其名中 `-<ABI>`，以 root 權限置入前述目錄；目錄未具則先建之。`<ABI>` 用 `arm64-v8a`、`armeabi-v7a` 等 Android ABI 名；若兼需兩者，則各置其庫於各自目錄。目錄權限設 `0755`，庫文件設 `0644`。
+行：
 
-亦可於模塊目錄行 `bin/znnd --ctl plugin-install <庫文件> <倉庫URL> <ABI> <庫名> <versionCode>`。此令核驗 ELF 元信息與所指定之倉庫、ABI、庫名、版本後安置，不行安裝腳本。更新之引擎用於新注入之進程，已載入者不於運行中替換。
+```sh
+/data/adb/modules/zygisknextsu/bin/znnd --ctl plugin-install <庫文件.so>
+```
 
 ---
 

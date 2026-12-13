@@ -72,17 +72,19 @@ Use `zipDebug` for a debug build. Outputs go to `module/build/outputs/release/`.
 
 Official plugin repositories: [ZNNPlugins](https://github.com/ZNNPlugins).
 
-The main module ZIP includes only `libzn_loader.so` in `lib/` and `lib64/`; hook engines are built separately and are not bundled. Put plugins in `/data/adb/zygisknextsu/plugins/<ABI>/`, named `libinline_<id>.so` or `libplt_<id>.so`. Without plugins, the corresponding hook functions are disabled.
+Install a hook engine in either of these ways:
 
-When `/data/adb/zygisknextsu/plugins/` contains no `.so` plugins, the installation script downloads Dobby and YukiPLT from their GitHub Latest Releases (`releases/latest/download/`), using rv64hook instead of Dobby on riscv64. It installs libraries for the installed loader ABIs and leaves existing plugins untouched. Unsupported ABIs, missing `curl`, download failures or validation failures produce a notice without stopping the main-module installation; plugins can still be installed manually.
+#### 1. Manual installation
 
-Each `plugins/plugin_<id>/` directory is an independent repository with its own pinned upstream submodules and CMake build. The main module does not build these repositories. Set the repository URL and optional `UpdateUrl` in each plugin configuration; its version code is its repository's Git commit count.
+Place the plugin ELF in `/data/adb/zygisknextsu/plugins/<ABI>/`. Set directory permissions to `0755` and library permissions to `0644`.
 
-The WebUI Plugins card reads embedded ELF metadata, including a free-form License field. Plugins also export `znn_plugin_query` for runtime metadata access; both forms are generated from the same CMake configuration. Update checks are disabled by default and use JSON with `version`, `versionCode`, `libUrl[ABI][kind]` (`inline` or `plt`), and optional `changelog`. Successful checks are cached for six hours and failures for fifteen minutes. Updates compare `versionCode`, independently of the hosting provider or release name, and offer only libraries matching the installed plugin's ABI and hook kind.
+#### 2. Command line installation
 
-Plugin releases publish individual `libinline_<id>-<ABI>.so` and/or `libplt_<id>-<ABI>.so` files. If you need to install plugins manually, download the libraries for each Android ABI you need, remove the `-<ABI>` suffix from their filenames, and copy them as root into `/data/adb/zygisknextsu/plugins/<ABI>/`, creating the directory if needed. For example, place `libinline_dobby-arm64-v8a.so` at `/data/adb/zygisknextsu/plugins/arm64-v8a/libinline_dobby.so`. If you need both `arm64-v8a` and `armeabi-v7a`, install their libraries in separate ABI directories. Use `0755` for directories and `0644` for library files.
+Run:
 
-For a validated installation, run `bin/znnd --ctl plugin-install <library.so> <repository URL> <ABI> <library filename> <versionCode>` from the installed module directory. The installer checks the embedded ABI, library filename, repository and exact version code before installing the file atomically. No installation scripts are executed. Updated engines apply to newly injected processes; already loaded engines are not replaced while running.
+```sh
+/data/adb/modules/zygisknextsu/bin/znnd --ctl plugin-install <plugin.so>
+```
 
 ---
 

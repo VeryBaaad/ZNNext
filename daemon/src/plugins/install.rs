@@ -41,6 +41,27 @@ pub fn install(
     install_into(source, repository, abi, lib, version_code, Path::new(ROOT))
 }
 
+pub fn install_auto(source: &Path) -> io::Result<Plugin> {
+    install_into_auto(source, Path::new(ROOT))
+}
+
+fn open_source(source: &Path) -> io::Result<File> {
+    let parent = source
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = source
+        .file_name()
+        .ok_or_else(|| invalid("plugin download has no filename"))?;
+    let source_directory = raw_fs::open_dir_nofollow(parent)?;
+    raw_fs::open_file_nofollow_nonblock(source_directory.as_fd(), name)
+}
+
+fn install_into_auto(source: &Path, root: &Path) -> io::Result<Plugin> {
+    let image = super::read_image_auto(open_source(source)?)?;
+    install_image(image, root)
+}
+
 fn install_into(
     source: &Path,
     repository: &str,
@@ -62,16 +83,7 @@ fn install_into(
             "invalid expected plugin repository, ABI, library or version",
         ));
     }
-    let parent = source
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = source
-        .file_name()
-        .ok_or_else(|| invalid("plugin download has no filename"))?;
-    let source_directory = raw_fs::open_dir_nofollow(parent)?;
-    let file = raw_fs::open_file_nofollow_nonblock(source_directory.as_fd(), name)?;
-    let image = read_image(file, abi, lib)?;
+    let image = read_image(open_source(source)?, abi, lib)?;
     if image.plugin.metadata.repository != repository
         || image.plugin.metadata.version_code != version_code
     {
@@ -80,6 +92,14 @@ fn install_into(
         ));
     }
 
+    install_image(image, root)
+}
+
+fn install_image(image: super::PluginImage, root: &Path) -> io::Result<Plugin> {
+    let abi = image.plugin.metadata.abi.as_str();
+    let repository = image.plugin.metadata.repository.as_str();
+    let version_code = image.plugin.metadata.version_code;
+    let lib = &image.plugin.lib;
     fs::create_dir_all(root)?;
     let lock = File::from(raw_fs::open_dir_nofollow(root)?);
     lock.lock()?;

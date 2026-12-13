@@ -58,9 +58,11 @@ const STOP_ATTEMPTS: u32 = 600;
 
 const START_TIMEOUT: Duration = Duration::from_secs(4);
 
-const USAGE: &str = "usage: znnd --ctl <status|system|modules|backends|plugins|plugin-install <FILE> <REPOSITORY> <ABI> <LIB> <VERSION_CODE>|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>|apply-zn [wait]|start|restart|rescan|exit>";
+const USAGE: &str = "usage: znnd --ctl <status|system|modules|backends|plugins|plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>]|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>|apply-zn [wait]|start|restart|rescan|exit>";
 
 const CONFIG_SET_USAGE: &str = "usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>";
+const PLUGIN_INSTALL_USAGE: &str =
+    "usage: znnd --ctl plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>]";
 
 pub fn command() -> ClapCommand {
     ClapCommand::new("znnd")
@@ -79,7 +81,7 @@ pub fn command() -> ClapCommand {
                 .num_args(1..=6)
                 .conflicts_with(MODULE_DIR_ARGUMENT)
                 .help(
-                    "Control command: status, system, modules, plugins, plugin-install <FILE> <REPOSITORY> <ABI> <LIB> <VERSION_CODE>, backends (last selected hook backends by ABI), \
+                    "Control command: status, system, modules, plugins, plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>], backends (last selected hook backends by ABI), \
                        update-check (verify the staged hot update), \
                        safe-boot <status|arm|cancel|enable ID> \
                        (pause ZNNext module loading for the next boot, then enable modules individually), \
@@ -129,6 +131,7 @@ pub fn ctl_main(arguments: &[String]) -> i32 {
         "backends" if arguments.is_empty() => print_report(crate::backends::report()),
         "plugins" if arguments.is_empty() => print_report(crate::plugins::scan()),
         "plugin-install" => match arguments {
+            [source] => print_report(crate::plugins::install::install_auto(Path::new(source))),
             [source, repository, abi, lib, version_code] => match version_code.parse::<u64>() {
                 Ok(version_code) => print_report(crate::plugins::install::install(
                     Path::new(source),
@@ -143,9 +146,7 @@ pub fn ctl_main(arguments: &[String]) -> i32 {
                 }
             },
             _ => {
-                eprintln!(
-                    "usage: znnd --ctl plugin-install <FILE> <REPOSITORY> <ABI> <LIB> <VERSION_CODE>"
-                );
+                eprintln!("{PLUGIN_INSTALL_USAGE}");
                 1
             }
         },
@@ -587,5 +588,14 @@ mod tests {
                 .try_get_matches_from(arguments.into_iter().chain(["extra"]))
                 .is_err()
         );
+
+        let arguments = [
+            "znnd",
+            "--ctl",
+            "plugin-install",
+            "/data/local/tmp/plugin.so",
+        ];
+        let parsed = command().try_get_matches_from(arguments).unwrap();
+        assert_eq!(ctl_arguments(&parsed).unwrap(), arguments[2..]);
     }
 }

@@ -120,25 +120,9 @@ fn valid_url(url: &str) -> bool {
             .any(|character| character.is_control() || character.is_whitespace())
 }
 
-pub fn parse_image(bytes: &[u8], abi: &str, lib: &str) -> io::Result<PluginMetadata> {
-    if bytes.len() as u64 > MAX_IMAGE_SIZE || !ABIS.contains(&abi) {
+fn parse_metadata(bytes: &[u8]) -> io::Result<PluginMetadata> {
+    if bytes.len() as u64 > MAX_IMAGE_SIZE {
         return Err(invalid("unsupported plugin architecture or image size"));
-    }
-    let header = crate::elf::header_of_bytes(bytes).ok_or_else(|| invalid("invalid plugin ELF"))?;
-    let expected_arch = match abi {
-        "arm64-v8a" => crate::arch::Arch::Arm64,
-        "armeabi-v7a" | "armeabi" => crate::arch::Arch::Arm32,
-        "x86_64" => crate::arch::Arch::X86_64,
-        "x86" => crate::arch::Arch::X86,
-        "riscv64" => crate::arch::Arch::Riscv64,
-        "mips64" => crate::arch::Arch::Mips64,
-        "mips" => crate::arch::Arch::Mips,
-        _ => return Err(invalid("unsupported plugin ABI")),
-    };
-    if !header.is_position_independent() || crate::elf::arch_of(&header) != expected_arch {
-        return Err(invalid(
-            "plugin ELF architecture does not match its ABI directory",
-        ));
     }
     let elf = object::File::parse(bytes).map_err(|error| invalid(error.to_string()))?;
     if !elf.is_little_endian() {
@@ -163,7 +147,7 @@ pub fn parse_image(bytes: &[u8], abi: &str, lib: &str) -> io::Result<PluginMetad
     let metadata: PluginMetadata = serde_json::from_slice(json)
         .map_err(|error| invalid(format!("invalid plugin metadata: {error}")))?;
     if !valid_id(&metadata.id)
-        || metadata.abi != abi
+        || !ABIS.contains(&metadata.abi.as_str())
         || metadata.backend_abi != 4
         || metadata.version_code == 0
         || metadata.name.trim().is_empty()
@@ -180,6 +164,35 @@ pub fn parse_image(bytes: &[u8], abi: &str, lib: &str) -> io::Result<PluginMetad
     {
         return Err(invalid("incompatible or invalid plugin metadata fields"));
     }
+    Ok(metadata)
+}
+
+pub fn parse_image(bytes: &[u8], abi: &str, lib: &str) -> io::Result<PluginMetadata> {
+    if bytes.len() as u64 > MAX_IMAGE_SIZE || !ABIS.contains(&abi) {
+        return Err(invalid("unsupported plugin architecture or image size"));
+    }
+    let header = crate::elf::header_of_bytes(bytes).ok_or_else(|| invalid("invalid plugin ELF"))?;
+    let expected_arch = match abi {
+        "arm64-v8a" => crate::arch::Arch::Arm64,
+        "armeabi-v7a" | "armeabi" => crate::arch::Arch::Arm32,
+        "x86_64" => crate::arch::Arch::X86_64,
+        "x86" => crate::arch::Arch::X86,
+        "riscv64" => crate::arch::Arch::Riscv64,
+        "mips64" => crate::arch::Arch::Mips64,
+        "mips" => crate::arch::Arch::Mips,
+        _ => return Err(invalid("unsupported plugin ABI")),
+    };
+    if !header.is_position_independent() || crate::elf::arch_of(&header) != expected_arch {
+        return Err(invalid(
+            "plugin ELF architecture does not match its ABI directory",
+        ));
+    }
+    let metadata = parse_metadata(bytes)?;
+    if metadata.abi != abi {
+        return Err(invalid(
+            "plugin metadata ABI does not match its ABI directory",
+        ));
+    }
     let expected_lib = format!("lib{}_{}.so", metadata.kind, metadata.id);
     if lib != expected_lib {
         return Err(invalid("plugin library name does not match its metadata"));
@@ -187,7 +200,7 @@ pub fn parse_image(bytes: &[u8], abi: &str, lib: &str) -> io::Result<PluginMetad
     Ok(metadata)
 }
 
-fn read_image(mut file: File, abi: &str, lib: &str) -> io::Result<PluginImage> {
+fn read_bytes(mut file: File) -> io::Result<Vec<u8>> {
     let stat = file.metadata()?;
     if !stat.is_file() || stat.len() > MAX_IMAGE_SIZE {
         return Err(invalid(
@@ -198,12 +211,28 @@ fn read_image(mut file: File, abi: &str, lib: &str) -> io::Result<PluginImage> {
     Read::by_ref(&mut file)
         .take(MAX_IMAGE_SIZE + 1)
         .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_image(file: File, abi: &str, lib: &str) -> io::Result<PluginImage> {
+    let bytes = read_bytes(file)?;
     let metadata = parse_image(&bytes, abi, lib)?;
     Ok(PluginImage {
         plugin: Plugin {
             metadata,
             lib: lib.to_owned(),
         },
+        bytes,
+    })
+}
+
+pub(crate) fn read_image_auto(file: File) -> io::Result<PluginImage> {
+    let bytes = read_bytes(file)?;
+    let metadata = parse_metadata(&bytes)?;
+    let lib = format!("lib{}_{}.so", metadata.kind, metadata.id);
+    let metadata = parse_image(&bytes, &metadata.abi, &lib)?;
+    Ok(PluginImage {
+        plugin: Plugin { metadata, lib },
         bytes,
     })
 }
