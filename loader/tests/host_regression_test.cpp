@@ -76,7 +76,7 @@ static_assert(sizeof(znn::ipc::PlanString) == 8);
 static_assert(alignof(znn::ipc::PlanString) == 4);
 static_assert(sizeof(znn::ipc::PlanModule) == 20);
 static_assert(alignof(znn::ipc::PlanModule) == 4);
-static_assert(sizeof(znn::ipc::Plan) == 96);
+static_assert(sizeof(znn::ipc::Plan) == 100);
 static_assert(alignof(znn::ipc::Plan) == 4);
 static_assert(sizeof(znn::hook::backend::PltTarget::inode) == 8);
 static_assert(sizeof(znn::hook::backend::PltTarget::file_offset) == 8);
@@ -98,7 +98,7 @@ static_assert(std::is_same_v<decltype(znn::hook::backend::HostServices::
                                           check_arm64_relocated_bti_safety),
                              bool (*)(uintptr_t, size_t)>);
 
-// --- Test 0: Production Plan v4 and Backend HostServices wire layouts ---
+// --- Test 0: Production Plan v5 and Backend HostServices wire layouts ---
 void testProductionPlanAndBackendAbi() {
   using znn::ipc::Plan;
   using znn::ipc::PlanModule;

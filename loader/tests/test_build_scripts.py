@@ -1027,13 +1027,20 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
                     if "--build" in cmd:
                         build_dir = Path(cmd[cmd.index("--build") + 1])
                         build_dir.mkdir(parents=True, exist_ok=True)
-                        raw_out = out_dir / abi
-                        raw_out.mkdir(parents=True, exist_ok=True)
-                        (raw_out / "libzn_loader.so").write_bytes(b"\x7fELF")
-                        if manifest_content is not None:
-                            (build_dir / "plugins_manifest.txt").write_text(
-                                manifest_content, encoding="utf-8"
+                        if "znn_yukilinker_backend" in cmd:
+                            yuki_out = build_dir / "out"
+                            yuki_out.mkdir(parents=True, exist_ok=True)
+                            (yuki_out / "libznn_yukilinker_backend.so").write_bytes(
+                                b"\x7fELF"
                             )
+                        else:
+                            raw_out = out_dir / abi
+                            raw_out.mkdir(parents=True, exist_ok=True)
+                            (raw_out / "libzn_loader.so").write_bytes(b"\x7fELF")
+                            if manifest_content is not None:
+                                (build_dir / "plugins_manifest.txt").write_text(
+                                    manifest_content, encoding="utf-8"
+                                )
                     return 0
 
                 with (

@@ -48,7 +48,8 @@ export type HookKind =
   | "debugdata"
   | "disable-zn"
   | "hot-update"
-  | "plugin-updates";
+  | "plugin-updates"
+  | "chain-inline-hook";
 
 function isHookEngineEntry(value: unknown): value is HookEngineEntry {
   if (typeof value !== "object" || value === null) return false;
