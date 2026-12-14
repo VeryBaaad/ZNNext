@@ -49,7 +49,7 @@ ZNNext — это модуль Magisk с открытым исходным ко�
 
 ### Совместимость
 
-ZNNext поддерживает Android 5 и выше.
+ZNNext требует Android 5.0 или выше и ядро Linux версии 3.4 или выше.
 
 Поддерживаемые ABI: arm64-v8a, armeabi-v7a, armeabi, x86_64, x86, riscv64, mips64, mips
 

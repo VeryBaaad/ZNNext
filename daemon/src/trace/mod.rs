@@ -66,6 +66,13 @@ pub(super) enum FilePurpose {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FileStage {
+    Memfd,
+    ErrnoRead,
+    AshmemCreate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PluginSlot {
     InlinePrimary,
     InlineFallback,
@@ -139,7 +146,9 @@ pub struct Tracee {
     pub(super) module_index: usize,
     pub(super) nonce: u32,
     pub(super) file_purpose: FilePurpose,
+    pub(super) file_stage: FileStage,
     pub(super) file_fd: i32,
+    pub(super) file_size: usize,
     pub(super) file_name: Vec<u8>,
     pub(super) module_content: Vec<u8>,
 }
@@ -171,7 +180,9 @@ impl Tracee {
             module_index: 0,
             nonce: 0,
             file_purpose: FilePurpose::Loader,
+            file_stage: FileStage::Memfd,
             file_fd: -1,
+            file_size: 0,
             file_name: Vec::new(),
             module_content: Vec::new(),
         }

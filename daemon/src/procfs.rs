@@ -312,9 +312,14 @@ pub fn is_binfmt_translator(exe: &str) -> bool {
 }
 
 pub fn is_loader_map_path(path: &str) -> bool {
+    let path = path.strip_suffix(DELETED_SUFFIX).unwrap_or(path);
     path.contains("libzn_loader.so")
         || path.contains("memfd:loader")
         || path.contains("memfd:znn-loader")
+        || matches!(
+            path,
+            "/dev/ashmem/znn-loader" | "[anon:ashmem-znn-loader]" | "ashmem-znn-loader"
+        )
 }
 
 pub fn has_loader_mapped(pid: Pid) -> bool {
@@ -426,5 +431,16 @@ mod tests {
             "/system/bin/berberis_program_runner_binfmt_misc_riscv64"
         ));
         assert!(!is_binfmt_translator("/system/bin/app_process64"));
+    }
+
+    #[test]
+    fn recognizes_ashmem_loader_mappings() {
+        assert!(is_loader_map_path("/dev/ashmem/znn-loader"));
+        assert!(is_loader_map_path("[anon:ashmem-znn-loader]"));
+        assert!(is_loader_map_path("/dev/ashmem/znn-loader (deleted)"));
+        assert!(!is_loader_map_path("/dev/ashmem/other-library"));
+        assert!(!is_loader_map_path("/dev/ashmem/znn-loader-copy"));
+        assert!(!is_loader_map_path("[anon:ashmem-znn-loader-extra]"));
+        assert!(!is_loader_map_path("prefixashmem-znn-loader"));
     }
 }
