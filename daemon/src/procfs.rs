@@ -313,9 +313,10 @@ pub fn is_binfmt_translator(exe: &str) -> bool {
 
 pub fn is_loader_map_path(path: &str) -> bool {
     let path = path.strip_suffix(DELETED_SUFFIX).unwrap_or(path);
-    path.contains("libzn_loader.so")
-        || path.contains("memfd:loader")
-        || path.contains("memfd:znn-loader")
+    let name = basename(path);
+    name == "libzn_loader.so"
+        || name == "memfd:loader"
+        || name == "memfd:znn-loader"
         || matches!(
             path,
             "/dev/ashmem/znn-loader" | "[anon:ashmem-znn-loader]" | "ashmem-znn-loader"
@@ -435,10 +436,23 @@ mod tests {
 
     #[test]
     fn recognizes_ashmem_loader_mappings() {
+        assert!(is_loader_map_path(
+            "/data/adb/zygisknextsu/lib64/libzn_loader.so"
+        ));
+        assert!(is_loader_map_path(
+            "/data/adb/zygisknextsu/lib64/libzn_loader.so (deleted)"
+        ));
+        assert!(is_loader_map_path("memfd:loader"));
+        assert!(is_loader_map_path("memfd:znn-loader (deleted)"));
         assert!(is_loader_map_path("/dev/ashmem/znn-loader"));
         assert!(is_loader_map_path("[anon:ashmem-znn-loader]"));
         assert!(is_loader_map_path("/dev/ashmem/znn-loader (deleted)"));
         assert!(!is_loader_map_path("/dev/ashmem/other-library"));
+        assert!(!is_loader_map_path(
+            "/data/adb/zygisknextsu/lib64/libzn_loader.so.backup"
+        ));
+        assert!(!is_loader_map_path("memfd:loader-cache"));
+        assert!(!is_loader_map_path("/tmp/libzn_loader.so.1"));
         assert!(!is_loader_map_path("/dev/ashmem/znn-loader-copy"));
         assert!(!is_loader_map_path("[anon:ashmem-znn-loader-extra]"));
         assert!(!is_loader_map_path("prefixashmem-znn-loader"));
