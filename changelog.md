@@ -1,13 +1,13 @@
 ## What's Changed
-* chore(deps): bump the crates group across 1 directory with 2 updates by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/273
-* chore(deps): bump loader/src/external/libarchive from `0e45d68` to `f647bd6` by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/271
-* chore(deps): bump @m3e/icons from 1.0.24 to 2.13.9 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/265
-* chore(deps): bump vue from 3.5.46 to 3.5.47 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/264
-* chore(deps): bump @material-symbols/font-400 from 0.49.0 to 0.50.0 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/263
-* chore(deps): bump actions/download-artifact from 7 to 8 by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/257
-* chore(deps): bump @m3e/web from 2.13.9 to 2.14.1 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/262
-* chore(deps-dev): bump vite from 8.4.0 to 8.4.2 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/261
-* feat: custom linker with CSOLoader and YukiLinker by @VeryBaaad in https://github.com/VeryBaaad/ZNNext/pull/278
+* chore(deps): bump the crates group in /daemon with 2 updates by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/286
+* chore(deps-dev): bump vue-tsc from 3.3.14 to 3.4.1 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/285
+* chore(deps-dev): bump @types/node from 26.6.11 to 26.6.12 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/284
+* chore(deps-dev): bump @vitejs/plugin-vue from 6.0.11 to 6.1.1 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/283
+* chore(deps): bump @m3e/icons from 2.13.9 to 2.14.1 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/282
+* chore(deps): bump motion-v from 2.13.0 to 2.14.0 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/281
+* refactor: support linux 3.4 or above by @VeryBaaad in https://github.com/VeryBaaad/ZNNext/pull/279
+* chore(deps-dev): bump vite from 8.4.2 to 8.4.3 in /webui by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/295
+* chore(deps): bump loader/src/external/libarchive from `f647bd6` to `aeee79d` by @dependabot[bot] in https://github.com/VeryBaaad/ZNNext/pull/294
 
 
-**Full Changelog**: https://github.com/VeryBaaad/ZNNext/compare/v3.0.0...v3.1.0
+**Full Changelog**: https://github.com/VeryBaaad/ZNNext/compare/v3.1.0...v3.1.1
