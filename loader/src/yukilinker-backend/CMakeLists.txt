@@ -16,7 +16,7 @@ target_compile_features(znn_yukilinker_backend PRIVATE cxx_std_17)
 target_compile_options(znn_yukilinker_backend PRIVATE
   -fPIC -fno-exceptions -fno-rtti -fvisibility=hidden -fno-stack-protector)
 target_link_libraries(znn_yukilinker_backend PRIVATE
-  c++abi unwind YukiLinker::runtime log dl)
+  unwind YukiLinker::runtime log dl)
 target_link_options(znn_yukilinker_backend PRIVATE
   "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map"
   -Wl,--exclude-libs,ALL -Wl,--gc-sections)
