@@ -26,7 +26,7 @@ import {
   readRecentBackends,
   saveDiagnosticReport,
 } from "../api/diagnostics";
-import { isKsuAvailable } from "../api/ksu";
+import { execText, getModuleDir, isKsuAvailable, shellQuote } from "../api/ksu";
 import { readLoadHistory } from "../api/load-history";
 import { useAppActions } from "./app-actions";
 import { locale, t } from "../i18n";
@@ -42,6 +42,7 @@ export function useDiagnostics() {
   const loadingLogs = ref(false);
   const logsFailed = ref(false);
   const exporting = ref(false);
+  const bugreporting = ref(false);
   const exportFailed = ref(false);
   const savedPath = ref("");
   const history = ref<Awaited<ReturnType<typeof readLoadHistory>>>([]);
@@ -132,6 +133,26 @@ export function useDiagnostics() {
     }
   }
 
+  async function exportBugreport(): Promise<void> {
+    if (bugreporting.value) return;
+    bugreporting.value = true;
+    exportFailed.value = false;
+    savedPath.value = "";
+    try {
+      const logsText = diagnosticLogs.value;
+      const command = [
+        shellQuote(`${getModuleDir()}/bugreport.sh`),
+        shellQuote(summary.value),
+        ...(logsText ? [shellQuote(logsText)] : []),
+      ].join(" ");
+      savedPath.value = (await execText(command)).trim();
+    } catch {
+      exportFailed.value = true;
+    } finally {
+      bugreporting.value = false;
+    }
+  }
+
   async function loadHistory(): Promise<void> {
     if (historyState.value === "loading") return;
     historyState.value = "loading";
@@ -159,6 +180,8 @@ export function useDiagnostics() {
     loadLogs,
     exportReport,
     exporting,
+    exportBugreport,
+    bugreporting,
     exportFeedback,
     history,
     historyState,

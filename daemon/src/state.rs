@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::config;
 use crate::daemon::{Daemon, MODULE_ID, ModeReason, Tracking, VERSION};
 use crate::log::{loge, logi, logw};
+use crate::paths;
 use crate::procfs;
 use crate::state_socket::Server;
 use crate::sys::Pid;
@@ -97,6 +98,16 @@ struct ModuleReport<'a> {
     version: &'a str,
     processes: Vec<ProcessReport<'a>>,
     failed: &'a [ModuleFailure],
+    declarations: Vec<DeclarationReport>,
+}
+
+#[derive(Debug, Serialize)]
+struct DeclarationReport {
+    library: String,
+    service: String,
+    target: String,
+    enabled: bool,
+    companion: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -184,6 +195,7 @@ impl Daemon {
     }
 
     pub fn state_report(&self) -> StateReport<'_> {
+        let control = crate::module_control::read_state().unwrap_or_default();
         StateReport {
             running: true,
             pid: std::process::id(),
@@ -204,7 +216,11 @@ impl Daemon {
                 },
             },
             config: config::effective().report(),
-            modules: self.modules.values().map(module_report).collect::<Vec<_>>(),
+            modules: self
+                .modules
+                .values()
+                .map(|module| module_report(module, &control))
+                .collect::<Vec<_>>(),
             idle_declarations: self
                 .modules
                 .values()
@@ -369,7 +385,13 @@ fn write_prop_file_in(module_dir: &Path, text: &str) -> bool {
     .is_ok()
 }
 
-fn module_report(module: &ModuleInfo) -> ModuleReport<'_> {
+fn module_report<'a>(
+    module: &'a ModuleInfo,
+    control: &crate::module_control::ControlState,
+) -> ModuleReport<'a> {
+    let declarations =
+        crate::targets::declarations(&Path::new(paths::MODULES_DIR).join(&module.id))
+            .unwrap_or_else(|_| module.declarations.clone());
     ModuleReport {
         id: &module.id,
         name: &module.name,
@@ -383,6 +405,19 @@ fn module_report(module: &ModuleInfo) -> ModuleReport<'_> {
             })
             .collect(),
         failed: &module.failed,
+        declarations: declarations
+            .into_iter()
+            .map(|declaration| {
+                let enabled = !control.declaration_disabled(&module.id, &declaration);
+                DeclarationReport {
+                    library: declaration.library,
+                    service: declaration.target.value.clone(),
+                    target: declaration.target.value,
+                    enabled,
+                    companion: declaration.companion,
+                }
+            })
+            .collect(),
     }
 }
 

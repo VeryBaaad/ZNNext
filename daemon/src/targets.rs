@@ -134,13 +134,18 @@ fn collect(
     previous: &BTreeMap<String, ModuleInfo>,
     allowed: Option<&BTreeSet<String>>,
 ) -> BTreeMap<String, ModuleInfo> {
-    collect_from_dir(Path::new(paths::MODULES_DIR), previous, allowed)
+    let control = crate::module_control::read_state().unwrap_or_else(|error| {
+        logw!("cannot read ZN module control state: {error}; loading all modules");
+        crate::module_control::ControlState::default()
+    });
+    collect_from_dir(Path::new(paths::MODULES_DIR), previous, allowed, &control)
 }
 
 fn collect_from_dir(
     modules_dir: &Path,
     previous: &BTreeMap<String, ModuleInfo>,
     allowed: Option<&BTreeSet<String>>,
+    control: &crate::module_control::ControlState,
 ) -> BTreeMap<String, ModuleInfo> {
     let mut modules = BTreeMap::new();
     if allowed.is_some_and(BTreeSet::is_empty) {
@@ -187,6 +192,10 @@ fn collect_from_dir(
             }
         };
 
+        let declarations: Vec<_> = declarations
+            .into_iter()
+            .filter(|declaration| !control.declaration_disabled(id, declaration))
+            .collect();
         let mut module = ModuleInfo {
             id: id.to_owned(),
             ..ModuleInfo::default()
@@ -475,7 +484,12 @@ mod tests {
         )
         .unwrap();
 
-        let collected = collect_from_dir(&root, &BTreeMap::new(), None);
+        let collected = collect_from_dir(
+            &root,
+            &BTreeMap::new(),
+            None,
+            &crate::module_control::ControlState::default(),
+        );
         assert!(!collected.contains_key(MODULE_ID));
         assert!(collected.contains_key("sample_module"));
         assert_eq!(collected["sample_module"].name, "Sample");

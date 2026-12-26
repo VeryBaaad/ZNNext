@@ -32,7 +32,7 @@ use presence::ProcessSnapshot;
 pub(crate) use presence::declaration_fingerprint;
 
 enum ModuleDiagnostic {
-    Disabled,
+    Disabled { controlled: bool },
     NoDeclarations,
     MissingLibraries(Vec<String>),
     WaitingForTarget,
@@ -41,7 +41,12 @@ enum ModuleDiagnostic {
 impl ModuleDiagnostic {
     fn mark(self, module: &mut Value) {
         match self {
-            Self::Disabled => module["disabled"] = Value::Bool(true),
+            Self::Disabled { controlled } => {
+                module["disabled"] = Value::Bool(true);
+                if controlled {
+                    module["controlDisabled"] = Value::Bool(true);
+                }
+            }
             Self::WaitingForTarget => module["waitingForTarget"] = Value::Bool(true),
             Self::NoDeclarations => module["declarationIssue"] = json!("noDeclarations"),
             Self::MissingLibraries(paths) => {
@@ -72,10 +77,14 @@ fn library_present(dir: &Path, library: &str) -> io::Result<bool> {
 fn module_diagnostic<'a>(
     dir: &Path,
     fingerprint: Option<&u64>,
+    controlled_disabled: bool,
     snapshot: impl FnOnce() -> Option<&'a ProcessSnapshot>,
 ) -> Option<ModuleDiagnostic> {
+    if controlled_disabled {
+        return Some(ModuleDiagnostic::Disabled { controlled: true });
+    }
     if dir.join("disable").try_exists().ok()? {
-        return Some(ModuleDiagnostic::Disabled);
+        return Some(ModuleDiagnostic::Disabled { controlled: false });
     }
     let entries = declarations(dir).ok()?;
     if entries.is_empty() {
@@ -111,6 +120,7 @@ pub fn include_diagnostics(
     proc_root: &Path,
 ) -> io::Result<Option<Vec<Value>>> {
     let snapshot = LazyCell::new(|| ProcessSnapshot::read(proc_root).ok());
+    let controlled_disabled = crate::module_control::read_disabled().unwrap_or_default();
     let mut issues = BTreeMap::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -124,9 +134,12 @@ pub fn include_diagnostics(
         {
             continue;
         }
-        if let Some(issue) =
-            module_diagnostic(&dir, idle_declarations.get(&id), || snapshot.as_ref())
-        {
+        if let Some(issue) = module_diagnostic(
+            &dir,
+            idle_declarations.get(&id),
+            controlled_disabled.contains(&id),
+            || snapshot.as_ref(),
+        ) {
             issues.insert(id, (dir, issue));
         }
     }

@@ -58,7 +58,7 @@ const STOP_ATTEMPTS: u32 = 600;
 
 const START_TIMEOUT: Duration = Duration::from_secs(4);
 
-const USAGE: &str = "usage: znnd --ctl <status|system|modules|backends|plugins|plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>]|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>|apply-zn [wait]|start|restart|rescan|exit>";
+const USAGE: &str = "usage: znnd --ctl <status|system|modules|backends|plugins|plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>]|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>|znmod <enable|disable|reload> <MODULE[:LIB]> [SERVICE]|apply-zn [wait]|start|restart|rescan|exit>";
 
 const CONFIG_SET_USAGE: &str = "usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>";
 const PLUGIN_INSTALL_USAGE: &str =
@@ -162,8 +162,198 @@ pub fn ctl_main(arguments: &[String]) -> i32 {
             config_result(config_snapshot(command, arguments))
         }
         "apply-zn" => apply_zn(arguments),
+        "znmod" => znmod(arguments),
         "status" | "system" | "modules" => query_state(command),
         _ => usage(),
+    }
+}
+
+const ZNMOD_USAGE: &str = "usage: znnctl znmod <enable|disable|reload> <MODULE[:LIB]> [SERVICE]\nMODULE is a module ID, module directory, or module.prop name.";
+
+fn znmod(arguments: &[String]) -> i32 {
+    let Some((action, operands)) = arguments.split_first() else {
+        eprintln!("{ZNMOD_USAGE}");
+        return 1;
+    };
+
+    match action.as_str() {
+        "enable" | "disable" | "reload" if (1..=2).contains(&operands.len()) => {
+            let service = operands.get(1).map(String::as_str);
+            match apply_znmod(action, &operands[0], service) {
+                Ok(result) => {
+                    request_znmod_rescan();
+                    println!("{result}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("{ZNMOD_USAGE}");
+            1
+        }
+    }
+}
+
+pub(crate) fn apply_znmod(
+    action: &str,
+    target: &str,
+    service: Option<&str>,
+) -> Result<String, String> {
+    let (selector, library) = split_znmod_target(target).map_err(|_| ZNMOD_USAGE.to_owned())?;
+    let id = resolve_zn_module(selector)?;
+    match action {
+        "enable" | "disable" => {
+            let disabled = action == "disable";
+            let change = crate::module_control::set_target(&id, library, service, disabled)
+                .map_err(|error| format!("cannot update {id}: {error}"))?;
+            let target = library.map_or_else(|| id.clone(), |library| format!("{id}:{library}"));
+            let scope = match change.scope {
+                crate::module_control::ControlScope::Module => "module",
+                crate::module_control::ControlScope::Library => "library",
+                crate::module_control::ControlScope::Service => "service",
+            };
+            Ok(format!(
+                "{target}{}: {} ({scope})",
+                service.map_or_else(String::new, |service| format!(" {service}")),
+                if disabled { "disabled" } else { "enabled" }
+            ))
+        }
+        "reload" => {
+            let library_path = library
+                .map(|library| crate::module_control::library_path(&id, library))
+                .transpose()
+                .map_err(|error| format!("cannot resolve {id}: {error}"))?;
+            let reloaded = reload_running_module(&id, library_path.as_deref(), service)?;
+            Ok(format!(
+                "{}: reload {}",
+                library.map_or_else(|| id.clone(), |library| format!("{id}:{library}")),
+                if reloaded { "requested" } else { "scheduled" }
+            ))
+        }
+        _ => Err(ZNMOD_USAGE.to_owned()),
+    }
+}
+
+fn reload_running_module(
+    id: &str,
+    library: Option<&str>,
+    service: Option<&str>,
+) -> Result<bool, String> {
+    let Some(daemon) = procfs::find_daemon_pid() else {
+        return Ok(false);
+    };
+    let bytes = crate::state_socket::read(daemon)
+        .map_err(|error| format!("cannot read daemon state: {error}"))?;
+    let report: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("cannot decode daemon state: {error}"))?;
+    let Some(modules) = report.get("modules").and_then(serde_json::Value::as_array) else {
+        return Ok(false);
+    };
+    let Some(module) = modules
+        .iter()
+        .find(|module| module.get("id").and_then(serde_json::Value::as_str) == Some(id))
+    else {
+        return Ok(false);
+    };
+    let Some(processes) = module
+        .get("processes")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Ok(false);
+    };
+    let mut requested = false;
+    let directory = Path::new(paths::MODULES_DIR).join(id);
+    let declarations = crate::targets::declarations(&directory)
+        .map_err(|error| format!("cannot read declarations for {id}: {error}"))?;
+    for process in processes {
+        let name = process
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if let Some(service) = service
+            && !name.ends_with(service)
+        {
+            continue;
+        }
+        let Some(pid) = process.get("pid").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let libraries = declarations
+            .iter()
+            .filter(|declaration| {
+                library.is_none_or(|path| {
+                    crate::targets::resolve_library(&directory, &declaration.library).as_deref()
+                        == Some(path)
+                }) && declaration.target.matches(name)
+            })
+            .filter_map(|declaration| {
+                crate::targets::resolve_library(&directory, &declaration.library)
+            });
+        for path in libraries {
+            if crate::state_socket::reload_process(pid as Pid, &path).unwrap_or(false) {
+                requested = true;
+            }
+        }
+    }
+    Ok(requested)
+}
+
+fn split_znmod_target(target: &str) -> Result<(&str, Option<&str>), i32> {
+    let Some((module, library)) = target.split_once(':') else {
+        return Ok((target, None));
+    };
+    if module.is_empty()
+        || library.is_empty()
+        || library
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte == b'\0')
+    {
+        eprintln!("{ZNMOD_USAGE}");
+        return Err(1);
+    }
+    Ok((module, Some(library)))
+}
+
+fn resolve_zn_module(selector: &str) -> Result<String, String> {
+    if selector.is_empty() || selector.bytes().any(|byte| byte == b'\0') {
+        return Err(format!("unknown ZN module {selector:?}"));
+    }
+    let entries = fs::read_dir(paths::MODULES_DIR)
+        .map_err(|error| format!("cannot list {}: {error}", paths::MODULES_DIR))?;
+    let mut matches = Vec::new();
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if crate::targets::is_excluded_module_id(&id) {
+            continue;
+        }
+        let directory = entry.path();
+        if !directory.join("zn_modules.txt").is_file() {
+            continue;
+        }
+        let path = directory.to_string_lossy();
+        let name = crate::targets::read_prop(&directory, "name");
+        if selector == id || selector == path || (!name.is_empty() && selector == name) {
+            matches.push(id);
+        }
+    }
+    matches.sort();
+    matches.dedup();
+    match matches.as_slice() {
+        [id] => Ok(id.clone()),
+        [] => Err(format!("unknown ZN module {selector:?}")),
+        _ => Err(format!("module selector {selector:?} is ambiguous")),
+    }
+}
+
+fn request_znmod_rescan() {
+    if let Some(pid) = procfs::find_daemon_pid()
+        && let Err(error) = process::kill(pid, signal::SIGHUP)
+    {
+        eprintln!("cannot rescan znnd ({pid}): {error}");
     }
 }
 

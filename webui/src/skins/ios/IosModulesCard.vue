@@ -20,17 +20,21 @@
  * Copyright (C) 2026 VeryBaaad
  */
 
-import { kList, kListItem } from "konsta/vue";
+import { kButton, kList, kListItem, kToggle } from "konsta/vue";
 import { computed, ref } from "vue";
 
 import { moduleStatusKey, type ZnnModule } from "../../api/modules";
 import CopyFailure from "../../components/CopyFailure.vue";
 import MissingLibraryList from "../../components/MissingLibraryList.vue";
+import { useAppActions } from "../../composables/app-actions";
 import { t } from "../../i18n";
 import { formatFailureMetadata } from "../../util/failure-metadata";
 import IosTag from "./IosTag.vue";
 
 const props = defineProps<{ modules: ZnnModule[] }>();
+const actions = useAppActions();
+const toggling = ref(new Set<string>());
+const failure = ref("");
 
 const expanded = ref(new Set<string>());
 
@@ -56,6 +60,61 @@ function tagsSlot(module: ZnnModule): "after" | "subtitle" {
 function basename(value: string): string {
   const cut = value.lastIndexOf("/");
   return cut >= 0 ? value.slice(cut + 1) : value;
+}
+
+function canControl(module: ZnnModule): boolean {
+  return module.disabled !== true || module.controlDisabled === true;
+}
+
+async function toggleModule(module: ZnnModule, event: Event): Promise<void> {
+  if (!canControl(module) || toggling.value.has(module.id)) return;
+  const target = event.target as HTMLInputElement | null;
+  const enabled = target?.checked === true;
+  failure.value = "";
+  toggling.value = new Set(toggling.value).add(module.id);
+  try {
+    await actions.setModuleEnabled(module.id, enabled);
+  } catch (error) {
+    console.warn("[znn] znmod:", error);
+    failure.value = t("modules.controlFailed");
+  } finally {
+    const next = new Set(toggling.value);
+    next.delete(module.id);
+    toggling.value = next;
+  }
+}
+
+async function toggleDeclaration(
+  module: ZnnModule,
+  library: string,
+  service: string,
+  event: Event,
+): Promise<void> {
+  const target = event.target as HTMLInputElement | null;
+  try {
+    await actions.setDeclarationEnabled(
+      module.id,
+      library,
+      service,
+      target?.checked === true,
+    );
+  } catch (error) {
+    console.warn("[znn] znmod declaration:", error);
+    failure.value = t("modules.controlFailed");
+  }
+}
+
+async function reloadDeclaration(
+  module: ZnnModule,
+  library: string,
+  service: string,
+): Promise<void> {
+  try {
+    await actions.reloadDeclaration(module.id, library, service);
+  } catch (error) {
+    console.warn("[znn] znmod reload:", error);
+    failure.value = t("modules.reloadFailed");
+  }
 }
 </script>
 
@@ -110,6 +169,61 @@ function basename(value: string): string {
         </k-list-item>
 
         <template v-if="expanded.has(module.id)">
+          <k-list-item class="ios-child-item" :title="t('modules.control')">
+            <template #after>
+              <k-toggle
+                :checked="module.disabled !== true"
+                :disabled="toggling.has(module.id) || !canControl(module)"
+                @change="toggleModule(module, $event)"
+              >
+                <span class="sr-only">{{ t("modules.control") }}</span>
+              </k-toggle>
+            </template>
+          </k-list-item>
+          <k-list-item
+            v-for="declaration in module.declarations"
+            :key="`${module.id}:${declaration.library}:${declaration.service}`"
+            class="ios-child-item"
+            :title="`${declaration.library} · ${declaration.service}`"
+          >
+            <template #after>
+              <k-toggle
+                :checked="declaration.enabled"
+                :disabled="!canControl(module)"
+                @change="
+                  toggleDeclaration(
+                    module,
+                    declaration.library,
+                    declaration.service,
+                    $event,
+                  )
+                "
+              />
+            </template>
+          </k-list-item>
+          <k-list-item
+            v-for="declaration in module.declarations"
+            :key="`reload-${module.id}:${declaration.library}:${declaration.service}`"
+            class="ios-child-item"
+            :title="t('modules.reload')"
+            :subtitle="`${declaration.library} · ${declaration.service}`"
+          >
+            <template #after>
+              <k-button
+                small
+                @click="
+                  reloadDeclaration(
+                    module,
+                    declaration.library,
+                    declaration.service,
+                  )
+                "
+              >
+                {{ t("modules.reload") }}
+              </k-button>
+            </template>
+          </k-list-item>
+          <k-list-item v-if="failure" class="ios-child-item" :title="failure" />
           <k-list-item
             v-if="module.version"
             class="ios-child-item"

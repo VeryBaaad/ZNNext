@@ -40,6 +40,7 @@ mod machikado;
 mod maps;
 mod mazoku;
 mod mode;
+mod module_control;
 mod module_diagnostics;
 mod paths;
 mod plan;
@@ -55,8 +56,22 @@ mod targets;
 mod trace;
 mod update;
 mod zn;
+mod zn_control;
 
 fn main() {
+    if std::env::args_os()
+        .next()
+        .and_then(|path| {
+            std::path::Path::new(&path)
+                .file_name()
+                .map(|name| name == "znnctl")
+        })
+        .unwrap_or(false)
+    {
+        let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+        std::process::exit(ctl::ctl_main(&arguments));
+    }
+
     let matches = ctl::command().get_matches();
 
     if ctl::is_companion_helper(&matches) {

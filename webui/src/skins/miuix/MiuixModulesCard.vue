@@ -25,18 +25,25 @@ import {
   MiuixBottomSheet,
   MiuixCard,
   MiuixIcon,
+  MiuixButton,
   MiuixSmallTitle,
+  MiuixSwitch,
+  MiuixSwitchPreference,
+  showSnackbar,
 } from "miuix-vue";
 import { computed, ref, watch } from "vue";
 
 import { moduleStatusKey, type ZnnModule } from "../../api/modules";
 import CopyFailure from "../../components/CopyFailure.vue";
 import MissingLibraryList from "../../components/MissingLibraryList.vue";
+import { useAppActions } from "../../composables/app-actions";
 import { t } from "../../i18n";
 import { formatFailureMetadata } from "../../util/failure-metadata";
 import { ChevronForward } from "./icons";
 
 const props = defineProps<{ modules: ZnnModule[] }>();
+const actions = useAppActions();
+const toggling = ref(false);
 
 const selectedId = ref<string | null>(null);
 const sheetOpen = ref(false);
@@ -78,6 +85,45 @@ function open(id: string): void {
   selectedId.value = id;
   sheetOpen.value = true;
 }
+
+function canControl(module: ZnnModule): boolean {
+  return module.disabled !== true || module.controlDisabled === true;
+}
+
+async function toggleSelected(enabled: boolean): Promise<void> {
+  const module = selected.value;
+  if (!module || !canControl(module) || toggling.value) return;
+  toggling.value = true;
+  try {
+    await actions.setModuleEnabled(module.id, enabled);
+  } catch (error) {
+    console.warn("[znn] znmod:", error);
+    void showSnackbar({
+      message: t("modules.controlFailed"),
+      duration: "long",
+    });
+  } finally {
+    toggling.value = false;
+  }
+}
+
+async function toggleDeclaration(
+  library: string,
+  service: string,
+  enabled: boolean,
+): Promise<void> {
+  const module = selected.value;
+  if (!module || !canControl(module)) return;
+  try {
+    await actions.setDeclarationEnabled(module.id, library, service, enabled);
+  } catch (error) {
+    console.warn("[znn] znmod declaration:", error);
+    void showSnackbar({
+      message: t("modules.controlFailed"),
+      duration: "long",
+    });
+  }
+}
 </script>
 
 <template>
@@ -105,6 +151,40 @@ function open(id: string): void {
   </MiuixCard>
 
   <MiuixBottomSheet v-model="sheetOpen" :title="sheetTitle">
+    <MiuixSwitchPreference
+      v-if="selected"
+      :title="t('modules.control')"
+      :model-value="selected.disabled !== true"
+      :disabled="toggling || !canControl(selected)"
+      @update:model-value="toggleSelected"
+    />
+    <MiuixBasicComponent
+      v-for="declaration in selected?.declarations"
+      :key="`${selected?.id}:${declaration.library}:${declaration.service}`"
+      :title="`${declaration.library} · ${declaration.service}`"
+    >
+      <template #end>
+        <MiuixSwitch
+          :model-value="declaration.enabled"
+          :disabled="!selected || !canControl(selected)"
+          @update:model-value="
+            toggleDeclaration(declaration.library, declaration.service, $event)
+          "
+        />
+        <MiuixButton
+          @click.stop="
+            selected &&
+            actions.reloadDeclaration(
+              selected.id,
+              declaration.library,
+              declaration.service,
+            )
+          "
+        >
+          {{ t("modules.reload") }}
+        </MiuixButton>
+      </template>
+    </MiuixBasicComponent>
     <MiuixBasicComponent
       v-if="selected?.version"
       :title="t('info.version')"

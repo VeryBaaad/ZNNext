@@ -19,7 +19,7 @@
  * Copyright (C) 2026 VeryBaaad
  */
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::rc::Rc;
@@ -183,6 +183,29 @@ pub fn read(pid: Pid) -> io::Result<Vec<u8>> {
     }
     check_peer(&stream, Some(pid))?;
     read_report(&mut stream, deadline)
+}
+
+pub fn reload_process(pid: Pid, library: &str) -> io::Result<bool> {
+    if pid <= 0 || library.is_empty() || library.len() >= 100 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid reload target",
+        ));
+    }
+    let fd = socket::socket(
+        AddressFamily::Unix,
+        SockType::Stream,
+        SockFlag::SOCK_CLOEXEC,
+        None,
+    )?;
+    let address = UnixAddr::new_abstract(format!("znn_reload_{pid}").as_bytes())?;
+    socket::connect(fd.as_raw_fd(), &address)?;
+    let mut stream = UnixStream::from(fd);
+    stream.write_all(library.as_bytes())?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut result = [1u8; 1];
+    stream.read_exact(&mut result)?;
+    Ok(result[0] == 0)
 }
 
 pub(crate) fn read_report(stream: &mut UnixStream, deadline: Instant) -> io::Result<Vec<u8>> {

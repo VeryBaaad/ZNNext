@@ -39,6 +39,9 @@ export interface AppActions {
   sections: AppData["sections"];
   retrySection: AppData["retrySection"];
   applyHookConfig: (kind: HookKind, value: string) => Promise<string>;
+  setModuleEnabled: (id: string, enabled: boolean) => Promise<void>;
+  setDeclarationEnabled: AppData["setDeclarationEnabled"];
+  reloadDeclaration: AppData["reloadDeclaration"];
 }
 
 const APP_ACTIONS: InjectionKey<AppActions> = Symbol("znn-app-actions");

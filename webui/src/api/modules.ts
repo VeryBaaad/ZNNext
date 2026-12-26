@@ -19,7 +19,7 @@
  * Copyright (C) 2026 VeryBaaad
  */
 
-import { apiBinary, execJson } from "./ksu";
+import { apiBinary, execJson, execText, shellQuote } from "./ksu";
 
 export interface InjectedProcess {
   pid: number;
@@ -38,11 +38,21 @@ export interface ZnnModule {
   name: string;
   version: string;
   disabled?: boolean;
+  controlDisabled?: boolean;
   declarationIssue?: "noDeclarations" | "missingLibraries";
   missingLibraries?: string[];
   waitingForTarget?: boolean;
   processes: InjectedProcess[];
   failed?: FailedProcess[];
+  declarations: ZnnDeclaration[];
+}
+
+export interface ZnnDeclaration {
+  library: string;
+  service: string;
+  target: string;
+  enabled: boolean;
+  companion: boolean;
 }
 
 export function moduleStatusKey(
@@ -108,6 +118,7 @@ function normaliseModule(raw: unknown): ZnnModule | null {
     name: module.name,
     version: typeof module.version === "string" ? module.version.trim() : "",
     disabled: module.disabled === true,
+    controlDisabled: module.controlDisabled === true,
     declarationIssue:
       issue === "noDeclarations" || issue === "missingLibraries"
         ? issue
@@ -129,7 +140,31 @@ function normaliseModule(raw: unknown): ZnnModule | null {
       module.failed.length === 0,
     processes: normaliseProcesses(module.processes),
     failed: normaliseFailed(module.failed),
+    declarations: normaliseDeclarations(module.declarations),
   };
+}
+
+function normaliseDeclarations(raw: unknown): ZnnDeclaration[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    if (typeof item !== "object" || item === null) return [];
+    const declaration = item as Record<string, unknown>;
+    if (
+      typeof declaration.library !== "string" ||
+      typeof declaration.service !== "string" ||
+      typeof declaration.target !== "string"
+    )
+      return [];
+    return [
+      {
+        library: declaration.library,
+        service: declaration.service,
+        target: declaration.target,
+        enabled: declaration.enabled !== false,
+        companion: declaration.companion === true,
+      },
+    ];
+  });
 }
 
 export async function getModules(): Promise<ZnnModule[]> {
@@ -141,4 +176,34 @@ export async function getModules(): Promise<ZnnModule[]> {
     if (module !== null) modules.push(module);
   }
   return modules;
+}
+
+export async function setModuleEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<void> {
+  await execText(
+    `${apiBinary()} --ctl znmod ${enabled ? "enable" : "disable"} ${shellQuote(id)}`,
+  );
+}
+
+export async function setDeclarationEnabled(
+  id: string,
+  library: string,
+  service: string | undefined,
+  enabled: boolean,
+): Promise<void> {
+  await execText(
+    `${apiBinary()} --ctl znmod ${enabled ? "enable" : "disable"} ${shellQuote(id + ":" + library)}${service ? ` ${shellQuote(service)}` : ""}`,
+  );
+}
+
+export async function reloadDeclaration(
+  id: string,
+  library: string,
+  service?: string,
+): Promise<void> {
+  await execText(
+    `${apiBinary()} --ctl znmod reload ${shellQuote(id + ":" + library)}${service ? ` ${shellQuote(service)}` : ""}`,
+  );
 }

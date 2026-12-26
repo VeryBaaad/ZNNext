@@ -21,5 +21,8 @@
 
 pub const STATE_DIR: &str = "/data/adb/zygisknextsu";
 pub const CONFIG_FILE: &str = "/data/adb/zygisknextsu/config";
+pub const MODULE_CONTROL_FILE: &str = "/data/adb/zygisknextsu/disabled_modules";
+pub const MODULE_LIBRARY_CONTROL_FILE: &str = "/data/adb/zygisknextsu/disabled_libraries";
+pub const MODULE_SERVICE_CONTROL_FILE: &str = "/data/adb/zygisknextsu/disabled_services";
 pub const MODULES_DIR: &str = "/data/adb/modules";
 pub const MODULES_UPDATE_DIR: &str = "/data/adb/modules_update";

@@ -88,6 +88,20 @@ Run:
 
 ---
 
+### znmod command
+
+The command matches the one provided by Zygisk Next. The only difference is that ZNNext stores module states persistently.
+
+```sh
+znnctl znmod <enable|disable|reload> <mod[:lib]> [svc]
+```
+
+* `mod`: module ID
+* `:lib`: relative path or filename
+* `svc`: target path or process name
+
+---
+
 ### Install
 
 1. Install Magisk 26402+ or KernelSU 11425+ or APatch 10700+

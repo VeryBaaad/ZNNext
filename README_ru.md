@@ -90,6 +90,20 @@ python3 build.py zipRelease --abis riscv64
 
 ---
 
+### Команда znmod
+
+Команда соответствует `znmod` из Zygisk Next. Единственное отличие в том, что ZNNext сохраняет состояние модулей постоянно.
+
+```sh
+znnctl znmod <enable|disable|reload> <mod[:lib]> [svc]
+```
+
+* `mod`: ID модуля
+* `:lib`: относительный путь или имя файла
+* `svc`: путь к цели или имя процесса
+
+---
+
 ### Установка
 
 1. Установите Magisk 26402+, KernelSU 11425+ либо APatch 10700+.
