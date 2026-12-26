@@ -20,13 +20,79 @@
  * Copyright (C) 2026 VeryBaaad
  */
 
+import { M3eSnackbar } from "@m3e/web/snackbar";
+import { ref } from "vue";
+
 import { moduleStatusKey, type ZnnModule } from "../../api/modules";
 import CopyFailure from "../../components/CopyFailure.vue";
 import MissingLibraryList from "../../components/MissingLibraryList.vue";
+import { useAppActions } from "../../composables/app-actions";
 import { t } from "../../i18n";
 import { formatFailureMetadata } from "../../util/failure-metadata";
 
 const props = defineProps<{ modules: ZnnModule[] }>();
+const actions = useAppActions();
+const toggling = ref(new Set<string>());
+const declarationKey = (library: string, service: string): string =>
+  `${library} ${service}`;
+
+async function toggleDeclaration(
+  module: ZnnModule,
+  library: string,
+  service: string,
+  event: Event,
+): Promise<void> {
+  const target = event.target as HTMLElement & { checked?: boolean };
+  const enabled = target.checked === true;
+  const key = `${module.id}:${declarationKey(library, service)}`;
+  if (toggling.value.has(key)) return;
+  toggling.value = new Set(toggling.value).add(key);
+  try {
+    await actions.setDeclarationEnabled(module.id, library, service, enabled);
+  } catch (error) {
+    console.warn("[znn] znmod declaration:", error);
+    M3eSnackbar.open(t("modules.controlFailed"));
+  } finally {
+    const next = new Set(toggling.value);
+    next.delete(key);
+    toggling.value = next;
+  }
+}
+
+async function reloadDeclaration(
+  module: ZnnModule,
+  library: string,
+  service: string,
+): Promise<void> {
+  try {
+    await actions.reloadDeclaration(module.id, library, service);
+  } catch (error) {
+    console.warn("[znn] znmod reload:", error);
+    M3eSnackbar.open(t("modules.reloadFailed"));
+  }
+}
+
+function canControl(module: ZnnModule): boolean {
+  return module.disabled !== true || module.controlDisabled === true;
+}
+
+async function toggleModule(module: ZnnModule, event: Event): Promise<void> {
+  if (!canControl(module)) return;
+  const target = event.target as HTMLElement & { checked?: boolean };
+  const enabled = target.checked === true;
+  if (toggling.value.has(module.id)) return;
+  toggling.value = new Set(toggling.value).add(module.id);
+  try {
+    await actions.setModuleEnabled(module.id, enabled);
+  } catch (error) {
+    console.warn("[znn] znmod:", error);
+    M3eSnackbar.open(t("modules.controlFailed"));
+  } finally {
+    const next = new Set(toggling.value);
+    next.delete(module.id);
+    toggling.value = next;
+  }
+}
 
 /** Expanded rows survive re-renders; the element owns the open state itself. */
 const expanded = new Set<string>();
@@ -77,6 +143,54 @@ const basename = (value: string): string => {
             </span>
           </span>
           <div slot="items" class="proc-list">
+            <div class="module-control-row">
+              <span>{{ t("modules.control") }}</span>
+              <m3e-switch
+                :checked="module.disabled !== true"
+                :disabled="toggling.has(module.id) || !canControl(module)"
+                :aria-label="
+                  t(module.disabled ? 'modules.enable' : 'modules.disable')
+                "
+                @change.stop="toggleModule(module, $event)"
+              />
+            </div>
+            <div
+              v-for="declaration in module.declarations"
+              :key="`${module.id}:${declarationKey(declaration.library, declaration.service)}`"
+              class="module-control-row module-declaration-row"
+            >
+              <span class="module-declaration-label">
+                {{ declaration.library }} · {{ declaration.service }}
+              </span>
+              <m3e-switch
+                :checked="declaration.enabled"
+                :disabled="
+                  toggling.has(
+                    `${module.id}:${declarationKey(declaration.library, declaration.service)}`,
+                  )
+                "
+                @change.stop="
+                  toggleDeclaration(
+                    module,
+                    declaration.library,
+                    declaration.service,
+                    $event,
+                  )
+                "
+              />
+              <m3e-button
+                variant="text"
+                @click.stop="
+                  reloadDeclaration(
+                    module,
+                    declaration.library,
+                    declaration.service,
+                  )
+                "
+              >
+                {{ t("modules.reload") }}
+              </m3e-button>
+            </div>
             <div v-if="module.version" class="proc-row">
               <span class="proc-name">{{ t("info.version") }}</span>
               <span class="proc-name" :title="module.version">{{
@@ -152,5 +266,13 @@ const basename = (value: string): string => {
 .module-line.has-module-status .module-count {
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.module-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
 }
 </style>

@@ -258,6 +258,8 @@ impl Daemon {
         //is parked on an entry breakpoint must not be left holding it
         signal::set_handler(signal::SIGTERM, on_sigterm);
 
+        crate::zn_control::start();
+
         daemon.collect_targets();
         daemon.refresh_inotify_watches();
         if let Some(bytes) = handoff {

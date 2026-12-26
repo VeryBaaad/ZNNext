@@ -42,7 +42,13 @@ import {
 } from "../api/config";
 import { getDaemonStatus, type DaemonStatus } from "../api/daemon";
 import { isKsuAvailable } from "../api/ksu";
-import { getModules, type ZnnModule } from "../api/modules";
+import {
+  getModules,
+  reloadDeclaration as reloadDeclarationApi,
+  setDeclarationEnabled as setDeclarationEnabledApi,
+  setModuleEnabled as setModuleEnabledApi,
+  type ZnnModule,
+} from "../api/modules";
 import { getSystemInfo, type SystemInfo } from "../api/system";
 
 const DATA_SECTIONS = [
@@ -97,6 +103,18 @@ export interface AppData {
   load: () => Promise<void>;
   retrySection: (section: DataSection) => Promise<void>;
   applyHookConfig: (kind: HookKind, value: string) => Promise<void>;
+  setModuleEnabled: (id: string, enabled: boolean) => Promise<void>;
+  setDeclarationEnabled: (
+    id: string,
+    library: string,
+    service: string | undefined,
+    enabled: boolean,
+  ) => Promise<void>;
+  reloadDeclaration: (
+    id: string,
+    library: string,
+    service?: string,
+  ) => Promise<void>;
 }
 
 export function useAppData(): AppData {
@@ -268,6 +286,30 @@ export function useAppData(): AppData {
     }
   }
 
+  async function setModuleEnabled(id: string, enabled: boolean): Promise<void> {
+    await setModuleEnabledApi(id, enabled);
+    await retrySection("modules");
+  }
+
+  async function setDeclarationEnabled(
+    id: string,
+    library: string,
+    service: string | undefined,
+    enabled: boolean,
+  ): Promise<void> {
+    await setDeclarationEnabledApi(id, library, service, enabled);
+    await retrySection("modules");
+  }
+
+  async function reloadDeclaration(
+    id: string,
+    library: string,
+    service?: string,
+  ): Promise<void> {
+    await reloadDeclarationApi(id, library, service);
+    await retrySection("modules");
+  }
+
   return {
     ksuAvailable,
     status,
@@ -286,5 +328,8 @@ export function useAppData(): AppData {
     load,
     retrySection,
     applyHookConfig,
+    setModuleEnabled,
+    setDeclarationEnabled,
+    reloadDeclaration,
   };
 }

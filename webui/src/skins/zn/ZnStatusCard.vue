@@ -28,6 +28,7 @@ import { cleanVersion, type RootImplementation } from "../../api/system";
 import RefreshSection from "../../components/RefreshSection.vue";
 import StatusUpdated from "../../components/StatusUpdated.vue";
 import { useAppActions } from "../../composables/app-actions";
+import { useDiagnostics } from "../../composables/use-diagnostics";
 import { t } from "../../i18n";
 import ZnCard from "./ZnCard.vue";
 import ZnCollapse from "./ZnCollapse.vue";
@@ -43,6 +44,7 @@ const props = defineProps<{
 }>();
 
 const actions = useAppActions();
+const diagnostics = useDiagnostics();
 
 const rootLabel = computed(() => {
   const impl = props.root;
@@ -76,6 +78,21 @@ const daemonLabel = computed(() => {
         @click="actions.refresh()"
       >
         <ZnIcon name="refresh" :size="20" />
+      </button>
+      <button
+        v-if="diagnostics.available"
+        class="zn-status-bugreport"
+        type="button"
+        :disabled="diagnostics.bugreporting"
+        @click="diagnostics.exportBugreport"
+      >
+        {{
+          t(
+            diagnostics.bugreporting
+              ? "diagnostics.bugreporting"
+              : "diagnostics.bugreport",
+          )
+        }}
       </button>
     </template>
 

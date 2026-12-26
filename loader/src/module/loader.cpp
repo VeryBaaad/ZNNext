@@ -22,13 +22,19 @@
 #include "module/loader.h"
 
 #include <dlfcn.h>
+#include <limits.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "api/api.h"
@@ -206,6 +212,8 @@ void loadEntry(const Plan& plan, PlanModule& entry) {
     }
 
     ModuleHandle* raw_handle = handle.get();
+    raw_handle->module_callback = m->onModuleLoaded;
+    raw_handle->module_api = api::apiForVersion(m->target_api_version);
     ensureCompanionAtforkRegistered();
     {
       std::lock_guard<std::mutex> lk(loadedMutex());
@@ -270,7 +278,7 @@ void loadEntry(const Plan& plan, PlanModule& entry) {
     LOGI("loading module %s (linker=%s, companion=%s, api=%d)",
          entry.path.c_str(), plan.linker.c_str(),
          entry.companion ? "yes" : "no", m->target_api_version);
-    m->onModuleLoaded(raw_handle, api::apiForVersion(m->target_api_version));
+    raw_handle->module_callback(raw_handle, raw_handle->module_api);
     record.loaded = true;
 #if defined(__cpp_exceptions)
   } catch (...) {
@@ -283,9 +291,62 @@ void loadEntry(const Plan& plan, PlanModule& entry) {
 
 void ensureCoreAtforkRegistered() { ensureCompanionAtforkRegistered(); }
 
+bool reloadModule(const std::string& path) {
+  bool reloaded = false;
+  std::lock_guard<std::mutex> lock(loadedMutex());
+  for (ModuleHandle* handle : loadedModules()) {
+    if (!handle || !handle->module_callback || handle->lib_path != path)
+      continue;
+    LOGI("reloading module %s", path.c_str());
+    handle->module_callback(handle, handle->module_api);
+    reloaded = true;
+  }
+  return reloaded;
+}
+
+void startReloadServer() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    std::thread([] {
+      const int server = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      if (server < 0) return;
+      sockaddr_un address{};
+      address.sun_family = AF_UNIX;
+      const std::string name = "znn_reload_" + std::to_string(getpid());
+      address.sun_path[0] = '\0';
+      memcpy(address.sun_path + 1, name.data(), name.size());
+      const socklen_t length = static_cast<socklen_t>(
+          offsetof(sockaddr_un, sun_path) + 1 + name.size());
+      if (bind(server, reinterpret_cast<sockaddr*>(&address), length) != 0 ||
+          listen(server, 4) != 0) {
+        close(server);
+        return;
+      }
+      for (;;) {
+        const int client = accept4(server, nullptr, nullptr, SOCK_CLOEXEC);
+        if (client < 0) continue;
+        ucred credentials{};
+        socklen_t credentials_length = sizeof(credentials);
+        bool allowed = getsockopt(client, SOL_SOCKET, SO_PEERCRED, &credentials,
+                                  &credentials_length) == 0 &&
+                       credentials.uid == 0;
+        char path[PATH_MAX]{};
+        const ssize_t size =
+            allowed ? read(client, path, sizeof(path) - 1) : -1;
+        bool reloaded = size > 0 && reloadModule(std::string(
+                                        path, static_cast<size_t>(size)));
+        const uint8_t result = reloaded ? 0 : 1;
+        (void)write(client, &result, sizeof(result));
+        close(client);
+      }
+    }).detach();
+  });
+}
+
 void loadAll(Plan& plan) {
   LOGI("loading %zu module(s) from the boot plan", plan.modules.size());
   for (auto& entry : plan.modules) loadEntry(plan, entry);
+  startReloadServer();
 }
 
 }  // namespace znn::module

@@ -25,11 +25,45 @@ import { ref } from "vue";
 import { moduleStatusKey, type ZnnModule } from "../../api/modules";
 import CopyFailure from "../../components/CopyFailure.vue";
 import MissingLibraryList from "../../components/MissingLibraryList.vue";
+import { useAppActions } from "../../composables/app-actions";
 import { t } from "../../i18n";
 import { formatFailureMetadata } from "../../util/failure-metadata";
 import ZnTag from "./ZnTag.vue";
+import ZnSwitch from "./ZnSwitch.vue";
 
 const props = defineProps<{ modules: ZnnModule[] }>();
+const actions = useAppActions();
+const toggling = ref(new Set<string>());
+const failure = ref("");
+
+async function toggleDeclaration(
+  module: ZnnModule,
+  library: string,
+  service: string,
+  enabled: boolean,
+): Promise<void> {
+  if (!canControl(module)) return;
+  failure.value = "";
+  try {
+    await actions.setDeclarationEnabled(module.id, library, service, enabled);
+  } catch (error) {
+    console.warn("[znn] znmod declaration:", error);
+    failure.value = t("modules.controlFailed");
+  }
+}
+
+async function reloadDeclaration(
+  module: ZnnModule,
+  library: string,
+  service: string,
+): Promise<void> {
+  try {
+    await actions.reloadDeclaration(module.id, library, service);
+  } catch (error) {
+    console.warn("[znn] znmod reload:", error);
+    failure.value = t("modules.reloadFailed");
+  }
+}
 
 const expanded = ref(new Set<string>());
 
@@ -48,6 +82,29 @@ const basename = (value: string): string => {
   const cut = value.lastIndexOf("/");
   return cut >= 0 ? value.slice(cut + 1) : value;
 };
+
+function canControl(module: ZnnModule): boolean {
+  return module.disabled !== true || module.controlDisabled === true;
+}
+
+async function toggleModule(
+  module: ZnnModule,
+  enabled: boolean,
+): Promise<void> {
+  if (!canControl(module) || toggling.value.has(module.id)) return;
+  failure.value = "";
+  toggling.value = new Set(toggling.value).add(module.id);
+  try {
+    await actions.setModuleEnabled(module.id, enabled);
+  } catch (error) {
+    console.warn("[znn] znmod:", error);
+    failure.value = t("modules.controlFailed");
+  } finally {
+    const next = new Set(toggling.value);
+    next.delete(module.id);
+    toggling.value = next;
+  }
+}
 </script>
 
 <template>
@@ -56,6 +113,7 @@ const basename = (value: string): string => {
   </div>
 
   <div v-else class="zn-module-list">
+    <p v-if="failure" class="zn-module-error" role="alert">{{ failure }}</p>
     <div v-for="module in props.modules" :key="module.id" class="zn-module">
       <button
         class="zn-module-trigger"
@@ -90,6 +148,52 @@ const basename = (value: string): string => {
       </button>
 
       <div v-if="expanded.has(module.id)" class="zn-module-body">
+        <div class="zn-proc-row">
+          <span>{{ t("modules.control") }}</span>
+          <ZnSwitch
+            :model-value="module.disabled !== true"
+            :disabled="toggling.has(module.id) || !canControl(module)"
+            :label="t(module.disabled ? 'modules.enable' : 'modules.disable')"
+            @update:model-value="toggleModule(module, $event)"
+          />
+        </div>
+        <div
+          v-for="declaration in module.declarations"
+          :key="`${module.id}:${declaration.library}:${declaration.service}`"
+          class="zn-proc-row"
+        >
+          <span class="zn-proc-name"
+            >{{ declaration.library }} · {{ declaration.service }}</span
+          >
+          <ZnSwitch
+            :model-value="declaration.enabled"
+            :disabled="!canControl(module)"
+            :label="
+              declaration.enabled ? t('modules.disable') : t('modules.enable')
+            "
+            @update:model-value="
+              toggleDeclaration(
+                module,
+                declaration.library,
+                declaration.service,
+                $event,
+              )
+            "
+          />
+          <button
+            class="zn-status-bugreport"
+            type="button"
+            @click.stop="
+              reloadDeclaration(
+                module,
+                declaration.library,
+                declaration.service,
+              )
+            "
+          >
+            {{ t("modules.reload") }}
+          </button>
+        </div>
         <div v-if="module.version" class="zn-proc-row">
           <span>{{ t("info.version") }}</span>
           <span class="zn-field-value">{{ module.version }}</span>
@@ -163,5 +267,10 @@ const basename = (value: string): string => {
   line-height: 1.25;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.zn-module-error {
+  margin: 0 0 8px;
+  color: var(--zn-error, #ba1a1a);
 }
 </style>
