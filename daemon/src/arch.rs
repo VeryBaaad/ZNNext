@@ -93,8 +93,8 @@ const X86_64: Layout = Layout {
     cpsr: None,
     pic_t9: None,
     cp0_cause: None,
-    // rdi, rsi, rdx, rcx
-    arg_registers: &[112, 104, 96, 88],
+    // rdi, rsi, rdx, rcx, r8, r9
+    arg_registers: &[112, 104, 96, 88, 72, 64],
     memfd_create: 319,
     close: 3,
 };
@@ -217,6 +217,10 @@ impl Arch {
 
     pub fn close_number(self) -> i64 {
         self.layout().map_or(-1, |layout| layout.close)
+    }
+
+    pub fn call_argument_registers(self) -> usize {
+        self.layout().map_or(0, |layout| layout.arg_registers.len())
     }
 
     pub fn breakpoint(self, thumb: bool) -> &'static [u8] {
@@ -471,6 +475,17 @@ impl Regs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn call_argument_register_counts_match_supported_abis() {
+        assert_eq!(Arch::Arm32.call_argument_registers(), 4);
+        assert_eq!(Arch::Arm64.call_argument_registers(), 8);
+        assert_eq!(Arch::X86.call_argument_registers(), 0);
+        assert_eq!(Arch::X86_64.call_argument_registers(), 6);
+        assert_eq!(Arch::Mips.call_argument_registers(), 4);
+        assert_eq!(Arch::Mips64.call_argument_registers(), 8);
+        assert_eq!(Arch::Riscv64.call_argument_registers(), 8);
+    }
 
     #[test]
     fn mips32_layout_matches_linux_nt_prstatus() {

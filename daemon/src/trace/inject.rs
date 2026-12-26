@@ -30,7 +30,8 @@ use crate::maps;
 use crate::plan::{self, Plan, PlanModule};
 use crate::procfs;
 use crate::ptrace_ops::{
-    read_c_string, read_memory, read_registers, setup_call, write_memory, write_registers,
+    read_c_string, read_memory, read_registers, setup_call, setup_namespace_call, write_memory,
+    write_registers,
 };
 use crate::sys;
 use crate::sys::Pid;
@@ -39,8 +40,8 @@ use crate::sys::ptrace;
 use crate::targets;
 
 use super::{
-    FilePurpose, FileStage, PlanEngines, PluginSlot, Progress, StagedPlugin, State, Tracee,
-    release_tracee,
+    FilePurpose, FileStage, NamespaceSource, PlanEngines, PluginSlot, Progress, StagedPlugin,
+    State, Tracee, release_tracee,
 };
 
 const STACK_MASK: usize = !0xF;
@@ -224,6 +225,7 @@ impl Daemon {
                 }
                 tracee.loader_fd = fd;
                 tracee.loader_namespace = 0;
+                tracee.namespace_source = NamespaceSource::Default;
                 if tracee.exe.starts_with("/apex/")
                     && let Some(get_ns_address) = resolve_get_exported_namespace(pid)
                 {
@@ -316,6 +318,11 @@ impl Daemon {
         };
         let ns = regs.return_value();
         tracee.loader_namespace = ns;
+        tracee.namespace_source = if ns == 0 {
+            NamespaceSource::Default
+        } else {
+            NamespaceSource::ExportedSystem
+        };
         if ns != 0 {
             logi!(
                 "pid {pid}: resolved exported system linker namespace {ns:#x} for {}",
@@ -377,6 +384,82 @@ impl Daemon {
         Progress::Tracing
     }
 
+    fn start_dlerror(&mut self, pid: Pid, tracee: &mut Tracee, mut regs: Regs) -> Progress {
+        let Some(dlerror_address) = resolve_dlerror(pid) else {
+            loge!(
+                "dlopen({}) failed for pid {pid} (cannot resolve/call dlerror)",
+                tracee.loader
+            );
+            return self.give_up(pid, tracee, "dlopen failed (cannot resolve dlerror)");
+        };
+        if !setup_call(
+            pid,
+            &mut regs,
+            dlerror_address,
+            tracee.return_address(),
+            &[],
+        ) || !write_registers(pid, &regs)
+        {
+            return self.give_up(pid, tracee, "dlopen failed (cannot call dlerror)");
+        }
+        tracee.state = State::Dlerror;
+        ptrace::cont(pid, None);
+        Progress::Tracing
+    }
+
+    fn start_create_namespace(
+        &mut self,
+        pid: Pid,
+        tracee: &mut Tracee,
+        mut regs: Regs,
+        create_namespace_address: usize,
+    ) -> Progress {
+        let Some(name_address) = push_bytes(pid, &mut regs, b"znn-shared\0") else {
+            return self.start_dlerror(pid, tracee, regs);
+        };
+        if !setup_namespace_call(
+            pid,
+            &mut regs,
+            create_namespace_address,
+            tracee.return_address(),
+            name_address,
+            tracee.entry,
+        ) || !write_registers(pid, &regs)
+        {
+            return self.start_dlerror(pid, tracee, regs);
+        }
+        tracee.state = State::CreateNamespace;
+        ptrace::cont(pid, None);
+        Progress::Tracing
+    }
+
+    pub(super) fn trap_after_created_namespace(
+        &mut self,
+        pid: Pid,
+        tracee: &mut Tracee,
+    ) -> Progress {
+        let regs = match read_registers(pid, tracee.arch) {
+            Ok(regs) => regs,
+            Err(_) => {
+                release_tracee(pid, tracee);
+                ptrace::detach(pid, tracee.resume_signal);
+                self.detach_traced_siblings(pid);
+                return Progress::Finished;
+            }
+        };
+        let namespace = regs.return_value();
+        if namespace == 0 {
+            return self.start_dlerror(pid, tracee, regs);
+        }
+        tracee.loader_namespace = namespace;
+        tracee.namespace_source = NamespaceSource::SharedClone;
+        logi!(
+            "pid {pid}: created shared linker namespace {namespace:#x} for {}",
+            tracee.exe
+        );
+        self.rewind_loader_and_dlopen(pid, tracee, regs)
+    }
+
     fn rewind_loader_and_dlopen(
         &mut self,
         pid: Pid,
@@ -427,41 +510,21 @@ impl Daemon {
 
         let handle = regs.return_value();
         if handle == 0 {
-            if tracee.loader_namespace != 0 {
+            if tracee.namespace_source == NamespaceSource::ExportedSystem {
                 logw!(
                     "dlopen({}) in exported system namespace failed for pid {pid}; retrying in default namespace",
                     tracee.loader
                 );
                 tracee.loader_namespace = 0;
+                tracee.namespace_source = NamespaceSource::Default;
                 return self.rewind_loader_and_dlopen(pid, tracee, regs);
             }
-            let Some(dlerror_address) = resolve_dlerror(pid) else {
-                loge!(
-                    "dlopen({}) failed for pid {pid} (cannot resolve/call dlerror)",
-                    tracee.loader
-                );
-                return self.give_up(pid, tracee, "dlopen failed (cannot resolve dlerror)");
-            };
-            let mut regs = regs;
-            if !setup_call(
-                pid,
-                &mut regs,
-                dlerror_address,
-                tracee.return_address(),
-                &[],
-            ) {
-                loge!(
-                    "dlopen({}) failed for pid {pid} (cannot resolve/call dlerror)",
-                    tracee.loader
-                );
-                return self.give_up(pid, tracee, "dlopen failed (cannot resolve dlerror)");
+            if tracee.namespace_source == NamespaceSource::Default
+                && let Some(create_namespace_address) = resolve_create_namespace(pid)
+            {
+                return self.start_create_namespace(pid, tracee, regs, create_namespace_address);
             }
-            if !write_registers(pid, &regs) {
-                return self.give_up(pid, tracee, "dlopen failed (cannot set regs for dlerror)");
-            }
-            tracee.state = State::Dlerror;
-            ptrace::cont(pid, None);
-            return Progress::Tracing;
+            return self.start_dlerror(pid, tracee, regs);
         }
 
         logi!("loader injected into pid {pid} (handle {handle:#x})");
@@ -927,6 +990,20 @@ fn resolve_dlopen_ext(pid: Pid) -> Option<usize> {
         ("linker", "__loader_android_dlopen_ext"),
         ("linker_asan", "__loader_android_dlopen_ext"),
         ("libdl.so", "android_dlopen_ext"),
+    ];
+    symbols
+        .iter()
+        .find_map(|(library, symbol)| resolve_symbol(pid, library, symbol))
+}
+
+fn resolve_create_namespace(pid: Pid) -> Option<usize> {
+    let symbols = [
+        ("linker64", "__loader_android_create_namespace"),
+        ("linker_hwasan64", "__loader_android_create_namespace"),
+        ("linker_asan64", "__loader_android_create_namespace"),
+        ("linker", "__loader_android_create_namespace"),
+        ("linker_asan", "__loader_android_create_namespace"),
+        ("libdl_android.so", "android_create_namespace"),
     ];
     symbols
         .iter()

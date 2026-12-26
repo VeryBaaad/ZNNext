@@ -52,10 +52,18 @@ pub enum State {
     Namespace,
     Rewind,
     Dlopen,
+    CreateNamespace,
     Dlsym,
     Init,
     Dlerror,
     Cleanup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NamespaceSource {
+    Default,
+    ExportedSystem,
+    SharedClone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +140,7 @@ pub struct Tracee {
     pub loader: String,
     pub(super) loader_fd: i32,
     pub(super) loader_namespace: usize,
+    pub(super) namespace_source: NamespaceSource,
     pub(super) content: Vec<u8>,
     pub exe: String,
     pub deadline_ms: u64,
@@ -166,6 +175,7 @@ impl Tracee {
             loader: String::new(),
             loader_fd: -1,
             loader_namespace: 0,
+            namespace_source: NamespaceSource::Default,
             content: Vec::new(),
             exe: String::new(),
             deadline_ms: 0,
@@ -554,6 +564,7 @@ impl Daemon {
             State::Namespace => self.trap_after_namespace(pid, tracee),
             State::Rewind => self.trap_after_rewind(pid, tracee),
             State::Dlopen => self.trap_after_dlopen(pid, tracee),
+            State::CreateNamespace => self.trap_after_created_namespace(pid, tracee),
             State::Dlsym => self.trap_after_dlsym(pid, tracee),
             State::Dlerror => self.trap_after_dlerror(pid, tracee),
             State::Cleanup => self.trap_cleanup(pid, tracee),

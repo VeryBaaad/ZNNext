@@ -27,6 +27,7 @@ use crate::sys::ptrace;
 
 const WORD: usize = std::mem::size_of::<usize>();
 const MAX_STRING: usize = 512;
+const ANDROID_NAMESPACE_TYPE_SHARED: u64 = 2;
 
 pub fn read_memory(pid: Pid, address: usize, buffer: &mut [u8]) -> bool {
     let mut done = 0;
@@ -88,12 +89,17 @@ pub fn setup_call(
     return_to: usize,
     args: &[usize],
 ) -> bool {
+    let register_count = regs.arch().call_argument_registers();
+    for (index, argument) in args.iter().take(register_count).enumerate() {
+        if !regs.set_argument(index, *argument) {
+            return false;
+        }
+    }
+
     match regs.arch() {
         Arch::Arm64 | Arch::Riscv64 => {
-            for (index, argument) in args.iter().enumerate() {
-                if !regs.set_argument(index, *argument) {
-                    return false;
-                }
+            if args.len() > register_count {
+                return false;
             }
             regs.set_link(return_to);
             regs.set_pc(function);
@@ -101,10 +107,8 @@ pub fn setup_call(
             true
         }
         Arch::Arm32 => {
-            for (index, argument) in args.iter().enumerate() {
-                if !regs.set_argument(index, *argument) {
-                    return false;
-                }
+            if args.len() > register_count {
+                return false;
             }
             regs.set_link(return_to);
             regs.clear_it_state();
@@ -113,14 +117,19 @@ pub fn setup_call(
             true
         }
         Arch::X86_64 => {
-            for (index, argument) in args.iter().enumerate() {
-                if !regs.set_argument(index, *argument) {
-                    return false;
-                }
-            }
-            let stack = (regs.sp() & !0xF).wrapping_sub(WORD);
+            let stack_args = &args[register_count.min(args.len())..];
+            let stack = (regs.sp().wrapping_sub((stack_args.len() + 1) * WORD + 8) & !0xF) | 8;
             if !write_memory(pid, stack, &return_to.to_ne_bytes()) {
                 return false;
+            }
+            for (index, argument) in stack_args.iter().enumerate() {
+                if !write_memory(
+                    pid,
+                    stack.wrapping_add(WORD + index * WORD),
+                    &argument.to_ne_bytes(),
+                ) {
+                    return false;
+                }
             }
             regs.set_sp(stack);
             regs.set_pc(function);
@@ -128,10 +137,8 @@ pub fn setup_call(
             true
         }
         Arch::Mips | Arch::Mips64 => {
-            for (index, argument) in args.iter().enumerate() {
-                if !regs.set_argument(index, *argument) {
-                    return false;
-                }
+            if args.len() > register_count {
+                return false;
             }
             let stack = regs.sp().wrapping_sub(16) & !0xF;
             if !write_memory(pid, stack, &[0u8; 16]) {
@@ -165,6 +172,103 @@ pub fn setup_call(
             true
         }
         Arch::Unknown => false,
+    }
+}
+
+pub fn setup_namespace_call(
+    pid: Pid,
+    regs: &mut Regs,
+    function: usize,
+    return_to: usize,
+    name: usize,
+    caller: usize,
+) -> bool {
+    let arguments = [
+        name,
+        0,
+        0,
+        ANDROID_NAMESPACE_TYPE_SHARED as usize,
+        0,
+        0,
+        caller,
+    ];
+    match regs.arch() {
+        Arch::Arm32 => {
+            for (index, argument) in arguments[..3].iter().enumerate() {
+                if !regs.set_argument(index, *argument) {
+                    return false;
+                }
+            }
+            let stack = regs.sp().wrapping_sub(20) & !7;
+            let stack_arguments = [ANDROID_NAMESPACE_TYPE_SHARED as u32, 0, 0, 0, caller as u32];
+            for (index, argument) in stack_arguments.iter().enumerate() {
+                if !write_memory(pid, stack.wrapping_add(index * 4), &argument.to_ne_bytes()) {
+                    return false;
+                }
+            }
+            regs.set_sp(stack);
+            regs.set_link(return_to);
+            regs.clear_it_state();
+            regs.set_thumb(function & 1 != 0);
+            regs.set_pc(function & !1);
+            true
+        }
+        Arch::Mips => {
+            for (index, argument) in arguments[..3].iter().enumerate() {
+                if !regs.set_argument(index, *argument) {
+                    return false;
+                }
+            }
+            let stack = regs.sp().wrapping_sub(16 + 20) & !0xF;
+            if !write_memory(pid, stack, &[0u8; 16]) {
+                return false;
+            }
+            let stack_arguments = [ANDROID_NAMESPACE_TYPE_SHARED as u32, 0, 0, 0, caller as u32];
+            for (index, argument) in stack_arguments.iter().enumerate() {
+                if !write_memory(
+                    pid,
+                    stack.wrapping_add(16 + index * 4),
+                    &argument.to_ne_bytes(),
+                ) {
+                    return false;
+                }
+            }
+            regs.set_sp(stack);
+            regs.set_link(return_to);
+            regs.set_pic_function(function);
+            regs.set_pc(function);
+            true
+        }
+        Arch::X86 => {
+            let stack_arguments = [
+                name,
+                0,
+                0,
+                ANDROID_NAMESPACE_TYPE_SHARED as usize,
+                0,
+                0,
+                0,
+                caller,
+            ];
+            let stack = regs.sp().wrapping_sub((stack_arguments.len() + 1) * 4) & !0xF;
+            if !write_memory(pid, stack, &(return_to as u32).to_ne_bytes()) {
+                return false;
+            }
+            for (index, argument) in stack_arguments.iter().enumerate() {
+                if !write_memory(
+                    pid,
+                    stack.wrapping_add((index + 1) * 4),
+                    &(*argument as u32).to_ne_bytes(),
+                ) {
+                    return false;
+                }
+            }
+            regs.set_sp(stack);
+            regs.set_pc(function);
+            regs.set_orig_return_value(usize::MAX);
+            true
+        }
+        _ => setup_call(pid, regs, function, return_to, &arguments),
     }
 }
 
