@@ -258,6 +258,23 @@ set_perm_recursive "$MODPATH/lib" 0 0 0755 0644 u:object_r:system_lib_file:s0
 set_perm_recursive "$MODPATH/lib64" 0 0 0755 0644 u:object_r:system_lib_file:s0
 chmod 0755 "$MODPATH"/*.sh 2>/dev/null || true
 
+install_znnctl() {
+  local control_dir
+  if [ "$KSU" ]; then
+    control_dir=/data/adb/ksu/bin
+  elif [ "$APATCH" ]; then
+    control_dir=/data/adb/ap/bin
+  else
+    return 0
+  fi
+  mkdir -p "$control_dir" || abort_verify "Failed to create znnctl directory"
+  rm -f "$control_dir/znnctl"
+  ln -s /data/adb/modules/zygisknextsu/bin/znnd "$control_dir/znnctl" ||
+    abort_verify "Failed to install znnctl"
+}
+
+install_znnctl
+
 extract "$ZIPFILE" 'default-plugins.sh' "$TMPDIR/.vunzip"
 . "$TMPDIR/.vunzip/default-plugins.sh"
 install_default_plugins || ui_print "! Default plugin installation failed; install plugins manually"

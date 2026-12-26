@@ -171,7 +171,7 @@ fn declared_modules() -> Vec<DeclaredModule> {
             continue;
         }
         let directory = entry.path();
-        if !targets::is_enabled(&directory) {
+        if directory.join("remove").exists() {
             continue;
         }
         if !directory.join("zn_modules.txt").is_file() {
@@ -399,7 +399,7 @@ pub fn apply_now(disable: bool) -> bool {
 
 pub fn wait_and_apply(disable: bool) -> bool {
     if !disable {
-        logi!("zn modules: leaving Zygisk Next's loader enabled");
+        logi!("zn modules: takeover disabled; leaving Zygisk Next's ZN loader enabled");
         return true;
     }
     let Some(cli) = cli_path() else {

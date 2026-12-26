@@ -74,6 +74,9 @@ provideAppActions({
     if (kind !== "mode") return t("config.saved");
     return modeSaveMessage(value, sections.status.failed ? null : status.value);
   },
+  setModuleEnabled: data.setModuleEnabled,
+  setDeclarationEnabled: data.setDeclarationEnabled,
+  reloadDeclaration: data.reloadDeclaration,
 });
 
 const SHELLS: Record<UiMode, Component> = {

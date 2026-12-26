@@ -104,6 +104,12 @@ export const ru: Dictionary = {
     "В списке модулей есть записи о сбоях загрузки ({n}).",
   "modules.noModules": "Нет модулей",
   "modules.noProcesses": "Нет процессов",
+  "modules.control": "Загрузка модуля",
+  "modules.enable": "Включить загрузку модуля",
+  "modules.disable": "Отключить загрузку модуля",
+  "modules.controlFailed": "Не удалось изменить состояние загрузки модуля.",
+  "modules.reload": "Перезагрузить",
+  "modules.reloadFailed": "Не удалось перезагрузить модуль.",
 
   "config.inlineHook": "Inline Hook",
   "config.inlineHook32": "Inline Hook (32-бит)",
@@ -175,6 +181,8 @@ export const ru: Dictionary = {
   "diagnostics.exporting": "Экспорт…",
   "diagnostics.exportFailed":
     "Не удалось экспортировать отчёт. Попробуйте ещё раз.",
+  "diagnostics.bugreport": "Экспортировать Bugreport",
+  "diagnostics.bugreporting": "Экспорт Bugreport…",
   "diagnostics.saved": "Отчёт сохранён в {path}",
   "diagnostics.historyTitle": "Недавние загрузки библиотек",
   "diagnostics.historyLoading": "Чтение истории…",

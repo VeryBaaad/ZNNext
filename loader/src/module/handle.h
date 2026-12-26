@@ -31,6 +31,7 @@
 #include <string>
 
 #include "module/linker.h"
+#include "zygisk_next_api.h"
 
 namespace znn {
 
@@ -110,6 +111,8 @@ struct ModuleHandle {
   std::condition_variable companion_cv;
   bool companion_accepting = false;
   pid_t listener_owner_pid = -1;
+  void (*module_callback)(void*, const ZygiskNextAPI*) = nullptr;
+  const ZygiskNextAPI* module_api = nullptr;
   TrackedFd companion_listen_fd;
   TrackedFd companion_in_flight_listen_fd;
   TrackedFd companion_channel;

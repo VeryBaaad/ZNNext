@@ -88,6 +88,20 @@ python3 build.py zipRelease --abis riscv64
 
 ---
 
+### znmod 命令
+
+與 Zygisk Next 所供之 znmod 命令同，唯 ZNNext 永存模塊狀態。
+
+```sh
+znnctl znmod <enable|disable|reload> <mod[:lib]> [svc]
+```
+
+* `mod`：所操作之模塊 ID
+* `:lib`：相對徑或文件名
+* `svc`：目標徑或目標進程名
+
+---
+
 ### 安置
 
 1. 安置 Magisk 26402+，或 KernelSU 11425+，或 APatch 10700+
