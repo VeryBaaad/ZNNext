@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with ZNNext. If not, see <https://www.gnu.org/licenses/>.
 #
-# Copyright (C) 2026 VeryBaaad
+# Copyright (C) 2026 VeryBaaad <verybaaad@outlook.com>
 
 download_default_plugin_asset() {
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \

@@ -1,5 +1,3 @@
-# Android 5-14 memfd/tmpfs dual-mapping scoped to already-open descriptors
-# (no open permission is granted, and separate rules let magiskpolicy/ksud ignore absent types).
 allow domain tmpfs file { getattr map read write execute }
 allow appdomain appdomain_tmpfs file { getattr map read write execute }
 allow zygote zygote_tmpfs file { getattr map read write execute }
@@ -43,11 +41,7 @@ allow untrusted_app_32 untrusted_app_32_tmpfs file { getattr map read write exec
 allow su su_tmpfs file { getattr map read write execute }
 allow ksu ksu_tmpfs file { getattr map read write execute }
 allow magisk magisk_tmpfs file { getattr map read write execute }
-# Android 15+ memfd_file dual-mapping in injected target domains
-# (domain domain is required because magiskpolicy/ksud reject the SELinux self keyword).
 allow domain domain memfd_file { getattr map read write execute }
-# Loader/companion IPC back to znnd running in su/ksu/magisk
-# (peer credentials are enforced via SO_PEERCRED in daemon/src/companion.rs).
 allow domain su unix_stream_socket connectto
 allow domain ksu unix_stream_socket connectto
 allow domain magisk unix_stream_socket connectto
