@@ -59,9 +59,9 @@ const STOP_ATTEMPTS: u32 = 600;
 
 const START_TIMEOUT: Duration = Duration::from_secs(4);
 
-const USAGE: &str = "usage: znnd --ctl <status|system|modules|backends|plugins|plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>]|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>|znmod <enable|disable|reload> <MODULE[:LIB]> [SERVICE]|apply-zn [wait]|start|restart|rescan|exit>";
+const USAGE: &str = "usage: znnd --ctl <status|system|modules|zygisk-modules|backends|plugins|plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>]|has-zygisk-modules <ABI>|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook|builtin-zygisk|isolate-zygote-next|anonymous-memory|inject-zygote|inject-zygote-secondary|denylist-policy> <value>|znmod <enable|disable|reload> <MODULE[:LIB]> [SERVICE]|apply-zn [wait]|start|restart|rescan|exit>";
 
-const CONFIG_SET_USAGE: &str = "usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> <value>";
+const CONFIG_SET_USAGE: &str = "usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook|builtin-zygisk|isolate-zygote-next|anonymous-memory|inject-zygote|inject-zygote-secondary|denylist-policy> <value>";
 const PLUGIN_INSTALL_USAGE: &str =
     "usage: znnd --ctl plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>]";
 
@@ -82,14 +82,14 @@ pub fn command() -> ClapCommand {
                 .num_args(1..=6)
                 .conflicts_with(MODULE_DIR_ARGUMENT)
                 .help(
-                    "Control command: status, system, modules, plugins, plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>], backends (last selected hook backends by ABI), \
+                    "Control command: status, system, modules, zygisk-modules, plugins, plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>], has-zygisk-modules <ABI>, backends (last selected hook backends by ABI), \
                        update-check (verify the staged hot update), \
                        safe-boot <status|arm|cancel|enable ID> \
                        (pause ZNNext module loading for the next boot, then enable modules individually), \
                        config, config-export, \
                        config-diff [JSON] and config-import [JSON] (default to stdin), \
                        config-reset (restore device defaults), config-undo (undo the last change), \
-                       config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook> \
+                       config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook|builtin-zygisk|isolate-zygote-next|anonymous-memory|inject-zygote|inject-zygote-secondary|denylist-policy> \
                        <value>, apply-zn [wait], start, restart, rescan or exit.",
                 ),
         )
@@ -131,6 +131,19 @@ pub fn ctl_main(arguments: &[String]) -> i32 {
         "restart" => start_daemon(true),
         "backends" if arguments.is_empty() => print_report(crate::backends::report()),
         "plugins" if arguments.is_empty() => print_report(crate::plugins::scan()),
+        "zygisk-modules" if arguments.is_empty() => {
+            print_json(&crate::builtin_zygisk::webui_report())
+        }
+        "has-zygisk-modules" => match arguments {
+            [abi] => match zygisk::discover(Path::new(crate::paths::MODULES_DIR), abi) {
+                Ok(modules) => i32::from(modules.is_empty()),
+                Err(error) => {
+                    eprintln!("cannot discover Zygisk modules for {abi}: {error}");
+                    1
+                }
+            },
+            _ => usage(),
+        },
         "plugin-install" => match arguments {
             [source] => print_report(crate::plugins::install::install_auto(Path::new(source))),
             [source, repository, abi, lib, version_code] => match version_code.parse::<u64>() {
@@ -164,6 +177,8 @@ pub fn ctl_main(arguments: &[String]) -> i32 {
         }
         "apply-zn" => apply_zn(arguments),
         "znmod" => znmod(arguments),
+        "clean-zygote-next-mount" => crate::zygote_next::handle_ctl(arguments),
+        "isolate-zygote-next" => crate::zygote_next::handle_isolate_ctl(arguments),
         "status" | "system" | "modules" => query_state(command),
         _ => usage(),
     }
@@ -786,6 +801,13 @@ mod tests {
             "plugin-install",
             "/data/local/tmp/plugin.so",
         ];
+        let parsed = command().try_get_matches_from(arguments).unwrap();
+        assert_eq!(ctl_arguments(&parsed).unwrap(), arguments[2..]);
+    }
+
+    #[test]
+    fn zygisk_module_probe_accepts_one_abi() {
+        let arguments = ["znnd", "--ctl", "has-zygisk-modules", "arm64-v8a"];
         let parsed = command().try_get_matches_from(arguments).unwrap();
         assert_eq!(ctl_arguments(&parsed).unwrap(), arguments[2..]);
     }

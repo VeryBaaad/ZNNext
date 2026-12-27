@@ -28,5 +28,7 @@ bool inlineHook(void* target, void* replacement, void** original);
 bool inlineUnhook(void* target, bool target_unloaded = false);
 bool inlineBackendSupportsChaining();
 bool inlineBackendSupportsUnhook(bool target_unloaded = false);
+bool inlineHooksActive();
+void releaseInlineAllocations();
 
 }  // namespace znn::hook

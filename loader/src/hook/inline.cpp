@@ -22,6 +22,13 @@
 
 #include "hook/inline.h"
 
+#include <sys/mman.h>
+
+#include <algorithm>
+#include <mutex>
+#include <utility>
+#include <vector>
+
 #include "hook/backend.h"
 #include "hook/engine.h"
 #include "log.h"
@@ -36,6 +43,63 @@ uintptr_t canonicalCodeAddr(void* addr) {
   value &= ~static_cast<uintptr_t>(1);
 #endif
   return value;
+}
+
+struct ExecRange {
+  uintptr_t start = 0;
+  uintptr_t end = 0;
+};
+
+std::mutex& trackingMutex() {
+  static auto* mutex = new std::mutex();
+  return *mutex;
+}
+
+std::vector<ExecRange>& recordedAllocations() {
+  static auto* ranges = new std::vector<ExecRange>();
+  return *ranges;
+}
+
+std::vector<uintptr_t>& activeTargets() {
+  static auto* targets = new std::vector<uintptr_t>();
+  return *targets;
+}
+
+std::vector<ExecRange> anonymousExecutable() {
+  std::vector<ExecRange> ranges;
+  for (const auto& map : process::parseMaps("self")) {
+    if ((map.perms & PROT_EXEC) == 0) continue;
+    if (!map.path.empty() && map.path.rfind("[anon:", 0) != 0) continue;
+    ranges.push_back({map.start, map.end});
+  }
+  std::sort(
+      ranges.begin(), ranges.end(),
+      [](const ExecRange& a, const ExecRange& b) { return a.start < b.start; });
+  return ranges;
+}
+
+void rememberNewExecutableRanges(const std::vector<ExecRange>& before,
+                                 const std::vector<ExecRange>& after) {
+  std::lock_guard<std::mutex> lock(trackingMutex());
+  auto& recorded = recordedAllocations();
+  for (const auto& range : after) {
+    bool existed = false;
+    for (const auto& old : before) {
+      if (old.start == range.start && old.end == range.end) {
+        existed = true;
+        break;
+      }
+    }
+    if (existed) continue;
+    bool already_recorded = false;
+    for (const auto& old : recorded) {
+      if (old.start == range.start && old.end == range.end) {
+        already_recorded = true;
+        break;
+      }
+    }
+    if (!already_recorded) recorded.push_back(range);
+  }
 }
 
 }  // namespace
@@ -60,7 +124,15 @@ bool inlineHook(void* target, void* replacement, void** original) {
     return false;
   }
 
-  return vtable->hook(target, replacement, original);
+  const auto before = anonymousExecutable();
+  const bool hooked = vtable->hook(target, replacement, original);
+  if (hooked) {
+    const auto after = anonymousExecutable();
+    rememberNewExecutableRanges(before, after);
+    std::lock_guard<std::mutex> lock(trackingMutex());
+    activeTargets().push_back(canonicalCodeAddr(target));
+  }
+  return hooked;
 }
 
 bool inlineUnhook(void* target, bool target_unloaded) {
@@ -83,7 +155,15 @@ bool inlineUnhook(void* target, bool target_unloaded) {
     return false;
   }
 
-  return vtable->unhook(target);
+  const bool unhooked = vtable->unhook(target);
+  if (unhooked) {
+    const uintptr_t key = canonicalCodeAddr(target);
+    std::lock_guard<std::mutex> lock(trackingMutex());
+    auto& targets = activeTargets();
+    targets.erase(std::remove(targets.begin(), targets.end(), key),
+                  targets.end());
+  }
+  return unhooked;
 }
 
 bool inlineBackendSupportsChaining() {
@@ -108,6 +188,23 @@ bool inlineBackendSupportsUnhook(bool target_unloaded) {
     return false;
   }
   return true;
+}
+
+bool inlineHooksActive() {
+  std::lock_guard<std::mutex> lock(trackingMutex());
+  return !activeTargets().empty();
+}
+
+void releaseInlineAllocations() {
+  std::vector<ExecRange> ranges;
+  {
+    std::lock_guard<std::mutex> lock(trackingMutex());
+    if (!activeTargets().empty()) return;
+    ranges.swap(recordedAllocations());
+  }
+  for (const auto& range : ranges) {
+    (void)munmap(reinterpret_cast<void*>(range.start), range.end - range.start);
+  }
 }
 
 }  // namespace znn::hook

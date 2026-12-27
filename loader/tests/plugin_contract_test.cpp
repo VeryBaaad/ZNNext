@@ -217,6 +217,8 @@ extern "C" int __android_log_print(int, const char*, const char*, ...) {
 }
 
 namespace znn {
+bool clearElfNodeleteFlag(int) { return true; }
+
 void* dlopenFd(int fd, const char*, int flags) {
   std::array<char, 4096> path{};
   const std::string descriptor = "/proc/self/fd/" + std::to_string(fd);
@@ -243,6 +245,11 @@ const hook::backend::HostServices* hostServices() {
   return &services;
 }
 }  // namespace znn::process
+
+namespace znn::hook::plugin_atfork {
+ArmResult arm(void*) { return {}; }
+void disarm(uintptr_t) {}
+}  // namespace znn::hook::plugin_atfork
 
 int main(int argc, char** argv) {
   try {

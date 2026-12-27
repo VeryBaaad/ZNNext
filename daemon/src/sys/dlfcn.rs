@@ -101,6 +101,19 @@ impl Library {
         None
     }
 
+    pub fn zygisk_companion(&self) -> Option<ZygiskCompanion<'_>> {
+        let symbol = unsafe { libc::dlsym(self.handle, c"zygisk_companion_entry".as_ptr()) };
+        if symbol.is_null() {
+            return None;
+        }
+        let entry =
+            unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(c_int)>(symbol) };
+        Some(ZygiskCompanion {
+            entry,
+            _library: PhantomData,
+        })
+    }
+
     pub fn companion(&self) -> Option<Companion<'_>> {
         let symbol = unsafe { libc::dlsym(self.handle, c"zn_companion_module".as_ptr()) };
         if symbol.is_null() {
@@ -141,6 +154,18 @@ struct CompanionModule {
 pub struct Companion<'a> {
     module: &'a CompanionModule,
     _library: PhantomData<&'a Library>,
+}
+
+pub struct ZygiskCompanion<'a> {
+    entry: unsafe extern "C" fn(c_int),
+    _library: PhantomData<&'a Library>,
+}
+
+impl ZygiskCompanion<'_> {
+    pub fn notify_connected(&self, fd: RawFd) {
+        let entry = self.entry;
+        std::thread::spawn(move || unsafe { entry(fd) });
+    }
 }
 
 impl Companion<'_> {

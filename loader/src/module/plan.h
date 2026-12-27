@@ -33,6 +33,7 @@ namespace znn::module {
 struct PlanModule {
   int fd = -1;
   bool companion = false;
+  bool zygisk = false;
   uint32_t index = 0;
   std::string path;
 };
@@ -43,6 +44,7 @@ struct Plan {
   Plan& operator=(const Plan&) = delete;
   Plan(Plan&& other) noexcept
       : modules(std::move(other.modules)),
+        zygisk_fd(other.zygisk_fd),
         inline_engine(std::move(other.inline_engine)),
         inline_fallback_engine(std::move(other.inline_fallback_engine)),
         inline_fd(other.inline_fd),
@@ -54,9 +56,11 @@ struct Plan {
         debugdata(std::move(other.debugdata)),
         linker(std::move(other.linker)),
         nonce(other.nonce),
-        allow_inline_chain(other.allow_inline_chain) {
+        allow_inline_chain(other.allow_inline_chain),
+        anonymous_memory(other.anonymous_memory) {
     for (size_t i = 0; i < sizeof(token); ++i) token[i] = other.token[i];
     other.inline_fd = -1;
+    other.zygisk_fd = -1;
     other.inline_fallback_fd = -1;
     other.plt_fd = -1;
     other.plt_fallback_fd = -1;
@@ -66,6 +70,7 @@ struct Plan {
     if (this != &other) {
       closeOwnedFds();
       modules = std::move(other.modules);
+      zygisk_fd = other.zygisk_fd;
       inline_engine = std::move(other.inline_engine);
       inline_fallback_engine = std::move(other.inline_fallback_engine);
       inline_fd = other.inline_fd;
@@ -78,8 +83,10 @@ struct Plan {
       linker = std::move(other.linker);
       nonce = other.nonce;
       allow_inline_chain = other.allow_inline_chain;
+      anonymous_memory = other.anonymous_memory;
       for (size_t i = 0; i < sizeof(token); ++i) token[i] = other.token[i];
       other.inline_fd = -1;
+      other.zygisk_fd = -1;
       other.inline_fallback_fd = -1;
       other.plt_fd = -1;
       other.plt_fallback_fd = -1;
@@ -97,6 +104,7 @@ struct Plan {
       }
     };
     closeOne(inline_fd);
+    closeOne(zygisk_fd);
     closeOne(inline_fallback_fd);
     closeOne(plt_fd);
     closeOne(plt_fallback_fd);
@@ -106,6 +114,7 @@ struct Plan {
   }
 
   std::vector<PlanModule> modules;
+  int zygisk_fd = -1;
   std::string inline_engine;
   std::string inline_fallback_engine;
   int inline_fd = -1;
@@ -119,6 +128,7 @@ struct Plan {
   uint32_t nonce = 0;
   uint8_t token[16] = {};
   bool allow_inline_chain = false;
+  bool anonymous_memory = false;
 };
 
 bool parsePlan(const void* raw, Plan& out);

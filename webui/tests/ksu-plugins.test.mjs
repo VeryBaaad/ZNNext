@@ -27,8 +27,22 @@ test('preview selects and updates only the requested repository, ABI and library
   assert.equal(plugins[3].license, "GPLv3");
   assert.equal((await ctl('znnd --ctl config')).pluginUpdates.value, 'true');
   assert.equal((await ctl('znnd --ctl config')).chainInlineHook.value, 'false');
+  assert.equal((await ctl('znnd --ctl config')).isolateZygoteNext.value, 'false');
+  assert.equal((await ctl('znnd --ctl config')).anonymousMemory.value, 'false');
+  assert.equal((await ctl('znnd --ctl config')).injectZygote.value, 'true');
+  assert.equal((await ctl('znnd --ctl config')).injectZygoteSecondary.value, 'true');
+  assert.equal((await ctl('znnd --ctl config')).denylistPolicy.value, 'disabled');
+  assert.equal((await ctl("znnd --ctl config-set anonymous-memory 'true'")).anonymousMemory.value, 'true');
+  assert.equal((await ctl("znnd --ctl config-set inject-zygote 'false'")).injectZygote.value, 'false');
+  assert.equal((await ctl("znnd --ctl config-set inject-zygote-secondary 'false'")).injectZygoteSecondary.value, 'false');
+  assert.equal((await ctl("znnd --ctl config-set denylist-policy 'enforced'")).denylistPolicy.value, 'enforced');
   assert.equal((await ctl("znnd --ctl config-set chain-inline-hook 'true'")).chainInlineHook.value, 'true');
   assert.equal((await ctl("znnd --ctl config-set plugin-updates 'false'")).pluginUpdates.value, 'false');
+  assert.equal(
+    (await ctl("znnd --ctl config-set isolate-zygote-next 'true'"))
+      .isolateZygoteNext.value,
+    'true',
+  );
   const update = JSON.parse(await (await window.fetch(plugins[0].updateUrl)).text());
   assert.equal(update.versionCode, 25);
   assert.equal(update.libUrl['arm64-v8a'].inline, 'https://plugin-preview.invalid/libinline_dobby-arm64-v8a.so');
@@ -62,6 +76,34 @@ test('preview no-plugin devices offer only disable; failure override rejects ins
   await assert.rejects(failure.ctl("znnd --ctl plugin-install '/tmp/update.so' 'https://example.com/plugin_dobby.git' 'arm64-v8a' 'libinline_dobby.so' 25"), /forced failure/);
 });
 
+test('preview reports Zygisk modules only while the built-in Zygisk host is enabled', async () => {
+  const disabled = mock();
+  assert.deepEqual(await disabled.ctl('znnd --ctl zygisk-modules'), {
+    enabled: false,
+    modules: [],
+  });
+  await disabled.ctl("znnd --ctl config-set builtin-zygisk 'true'");
+  const enabledAfterToggle = await disabled.ctl('znnd --ctl zygisk-modules');
+  assert.equal(enabledAfterToggle.enabled, true);
+  assert.deepEqual(enabledAfterToggle.modules.map(module => module.name), ['ZNNext', 'LSPosed']);
+
+  const enabled = mock('?zygisk=on');
+  const report = await enabled.ctl('znnd --ctl zygisk-modules');
+  assert.equal(report.enabled, true);
+  assert.deepEqual(report, enabledAfterToggle);
+  assert.deepEqual(Array.from(report.modules[0].abis), ['arm64-v8a', 'armeabi-v7a']);
+  assert.deepEqual(await mock('?zygisk=on&zygisk-modules=none').ctl('znnd --ctl zygisk-modules'), {
+    enabled: true,
+    modules: [],
+  });
+  const mixed = await mock('?zygisk=on&zygisk-modules=mixed').ctl('znnd --ctl zygisk-modules');
+  assert.deepEqual(mixed.modules.slice(2).map(module => module.abis), [['armeabi-v7a'], ['arm64-v8a']]);
+  await enabled.ctl("znnd --ctl config-set builtin-zygisk 'false'");
+  assert.deepEqual(await enabled.ctl('znnd --ctl zygisk-modules'), {
+    enabled: false,
+    modules: [],
+  });
+});
 
 test('preview can simulate CORS fallback and missing curl without contacting a remote host', async () => {
   const preview = mock('?plugin-fetch=cors');

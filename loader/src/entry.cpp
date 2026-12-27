@@ -27,12 +27,15 @@
 #include "hook/engine.h"
 #include "hyos/runtime.h"
 #include "log.h"
+#include "module/linker.h"
 #include "module/loader.h"
 #include "module/plan.h"
+#include "process/deny.h"
 #include "process/self.h"
+#include "zygisk/bridge.h"
 
 extern "C" __attribute__((visibility("default"))) void znn_loader_init(
-    const void* raw_plan) {
+    const void* raw_plan, void* loader_handle) {
 #if defined(__cpp_exceptions)
   try {
 #endif
@@ -46,16 +49,26 @@ extern "C" __attribute__((visibility("default"))) void znn_loader_init(
          znn::process::exePath().c_str());
 
     znn::module::ensureCoreAtforkRegistered();
+    if (plan.zygisk_fd >= 0) {
+      znn::process::configureDenyState(plan.nonce, plan.token);
+    }
     znn::hook::setInlineHookChainingEnabled(plan.allow_inline_chain);
     znn::config::resolveHookEngines(plan);
     znn::config::resolveDebugDataBackend(plan.debugdata);
 
-    const std::string exe_name = znn::process::exeName();
-    if (exe_name == "hyos_spawner") znn::hyos::setActive(true);
-    if (!plan.modules.empty()) {
+    if (!plan.modules.empty() || plan.zygisk_fd >= 0) {
       (void)znn::hook::acquirePltBackend();
       (void)znn::hook::acquireInlineBackend();
-    } else {
+    }
+
+    const bool has_work = !plan.modules.empty() || plan.zygisk_fd >= 0;
+    znn::zygisk::startup(plan, loader_handle);
+
+    znn::module::linker::setAnonymousMemory(plan.anonymous_memory);
+
+    const std::string exe_name = znn::process::exeName();
+    if (exe_name == "hyos_spawner") znn::hyos::setActive(true);
+    if (!has_work) {
       znn::hook::releaseUnusedStagedFds();
     }
 

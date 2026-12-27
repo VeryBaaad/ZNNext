@@ -218,6 +218,12 @@ html[data-znn-ui="material"] .status-label {
 }
 
 html[data-znn-ui="material"] .status-badge {
+  grid-area: 1 / 3 / 3 / 4;
+  align-self: center;
+  justify-self: end;
+}
+
+html[data-znn-ui="material"] :is(.status-badge, .abi-badge) {
   padding: 3px var(--md-sys-measurement-space100);
   border-radius: var(--md-sys-shape-corner-small);
   background: var(--md-sys-color-secondary);
@@ -229,7 +235,7 @@ html[data-znn-ui="material"] .status-badge {
 }
 
 html[data-znn-ui="material"] .status-updated {
-  grid-column: 2 / -1;
+  grid-area: 2 / 2;
   font-size: var(--md-sys-typescale-body-small-font-size);
   line-height: var(--md-sys-typescale-body-small-line-height);
   overflow-wrap: anywhere;
@@ -323,6 +329,12 @@ html[data-znn-ui="material"] .info-list {
   --m3e-divider-inset-end-size: 0px;
   --m3e-list-item-container-color: transparent;
   --m3e-expandable-list-item-expanded-container-color: transparent;
+}
+
+html[data-znn-ui="material"] .module-abis {
+  display: inline-flex;
+  align-self: center;
+  gap: var(--md-sys-measurement-space50);
 }
 
 html[data-znn-ui="material"] .module-line {

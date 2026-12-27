@@ -27,10 +27,9 @@ import { computed } from "vue";
 
 import type { HookConfig } from "../../api/config";
 import type { DaemonStatus } from "../../api/daemon";
-import type { ZnnModule } from "../../api/modules";
+import type { ZnnModule, ZygiskModule } from "../../api/modules";
 import type { SystemInfo } from "../../api/system";
 import RefreshSection from "../../components/RefreshSection.vue";
-import PluginsCard from "../../components/PluginsCard.vue";
 import { t } from "../../i18n";
 import { themeScheme } from "../../theme";
 import IosAlert from "./IosAlert.vue";
@@ -41,6 +40,7 @@ import IosIcon from "./IosIcon.vue";
 import IosInfoCard from "./IosInfoCard.vue";
 import IosModulesCard from "./IosModulesCard.vue";
 import IosNavbar from "./IosNavbar.vue";
+import IosPluginsCard from "./IosPluginsCard.vue";
 import IosStatusCard from "./IosStatusCard.vue";
 
 const props = defineProps<{
@@ -49,6 +49,7 @@ const props = defineProps<{
   status: DaemonStatus | null;
   system: SystemInfo | null;
   modules: ZnnModule[] | null;
+  zygiskModules: ZygiskModule[] | null;
   config: HookConfig | null;
 }>();
 
@@ -96,10 +97,23 @@ const failureRecordCount = computed(() =>
         </RefreshSection>
 
         <RefreshSection section="plugins">
-          <PluginsCard />
+          <IosPluginsCard />
         </RefreshSection>
         <RefreshSection section="modules">
-          <IosModulesCard v-if="props.modules" :modules="props.modules" />
+          <IosModulesCard
+            v-if="props.modules?.length"
+            :modules="props.modules"
+            :title="t('zn.modules.title', { n: props.modules.length })"
+          />
+        </RefreshSection>
+        <RefreshSection section="zygiskModules">
+          <IosModulesCard
+            v-if="props.zygiskModules?.length"
+            :modules="props.zygiskModules"
+            :title="
+              t('zygisk.modules.title', { n: props.zygiskModules.length })
+            "
+          />
         </RefreshSection>
       </div>
 

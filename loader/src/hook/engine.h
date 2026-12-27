@@ -48,4 +48,6 @@ const backend::InlineBackendVtable* acquireInlineBackend();
 const backend::InlineBackendVtable* activeInlineBackend();
 const backend::PltBackendVtable* acquirePltBackend();
 
+void releaseHookEngines();
+
 }  // namespace znn::hook

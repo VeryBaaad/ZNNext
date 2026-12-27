@@ -23,14 +23,19 @@
 import { M3eSnackbar } from "@m3e/web/snackbar";
 import { ref } from "vue";
 
-import { moduleStatusKey, type ZnnModule } from "../../api/modules";
+import {
+  moduleStatusKey,
+  type ModuleEntry,
+  type ZnnModule,
+} from "../../api/modules";
 import CopyFailure from "../../components/CopyFailure.vue";
 import MissingLibraryList from "../../components/MissingLibraryList.vue";
 import { useAppActions } from "../../composables/app-actions";
 import { t } from "../../i18n";
 import { formatFailureMetadata } from "../../util/failure-metadata";
+import { zygiskAbiLabels, zygiskDetails } from "../../util/zygisk-module";
 
-const props = defineProps<{ modules: ZnnModule[] }>();
+const props = defineProps<{ modules: ModuleEntry[] }>();
 const actions = useAppActions();
 const toggling = ref(new Set<string>());
 const declarationKey = (library: string, service: string): string =>
@@ -107,9 +112,6 @@ const basename = (value: string): string => {
   <m3e-card class="modules-card" variant="filled">
     <div slot="content" class="card-body">
       <m3e-list class="modules-list">
-        <div v-if="props.modules.length === 0" class="modules-empty">
-          {{ t("modules.noModules") }}
-        </div>
         <m3e-expandable-list-item
           v-for="module in props.modules"
           :key="module.id"
@@ -124,7 +126,17 @@ const basename = (value: string): string => {
             <span class="module-name" :title="`${module.name} (${module.id})`">
               {{ module.name }} ({{ module.id }})
             </span>
+            <span v-if="'abis' in module" class="module-count module-abis">
+              <span
+                v-for="label in zygiskAbiLabels(module)"
+                :key="label"
+                :aria-label="t('zygisk.abi', { n: label })"
+                class="abi-badge"
+                >{{ label }}</span
+              >
+            </span>
             <span
+              v-else
               class="module-count"
               :class="{ 'has-failed': (module.failed ?? []).length > 0 }"
             >
@@ -143,106 +155,120 @@ const basename = (value: string): string => {
             </span>
           </span>
           <div slot="items" class="proc-list">
-            <div class="module-control-row">
-              <span>{{ t("modules.control") }}</span>
-              <m3e-switch
-                :checked="module.disabled !== true"
-                :disabled="toggling.has(module.id) || !canControl(module)"
-                :aria-label="
-                  t(module.disabled ? 'modules.enable' : 'modules.disable')
-                "
-                @change.stop="toggleModule(module, $event)"
-              />
-            </div>
-            <div
-              v-for="declaration in module.declarations"
-              :key="`${module.id}:${declarationKey(declaration.library, declaration.service)}`"
-              class="module-control-row module-declaration-row"
-            >
-              <span class="module-declaration-label">
-                {{ declaration.library }} · {{ declaration.service }}
-              </span>
-              <m3e-switch
-                :checked="declaration.enabled"
-                :disabled="
-                  toggling.has(
-                    `${module.id}:${declarationKey(declaration.library, declaration.service)}`,
-                  )
-                "
-                @change.stop="
-                  toggleDeclaration(
-                    module,
-                    declaration.library,
-                    declaration.service,
-                    $event,
-                  )
-                "
-              />
-              <m3e-button
-                variant="text"
-                @click.stop="
-                  reloadDeclaration(
-                    module,
-                    declaration.library,
-                    declaration.service,
-                  )
-                "
+            <template v-if="'abis' in module">
+              <div
+                v-for="field in zygiskDetails(module)"
+                :key="field.label"
+                class="proc-row"
               >
-                {{ t("modules.reload") }}
-              </m3e-button>
-            </div>
-            <div v-if="module.version" class="proc-row">
-              <span class="proc-name">{{ t("info.version") }}</span>
-              <span class="proc-name" :title="module.version">{{
-                module.version
-              }}</span>
-            </div>
-            <div v-if="module.missingLibraries?.length" class="proc-row">
-              <MissingLibraryList :libraries="module.missingLibraries" />
-            </div>
-            <div
-              v-if="!moduleStatusKey(module) && module.processes.length === 0"
-              class="proc-empty"
-            >
-              —
-            </div>
-            <div
-              v-for="process in module.processes"
-              :key="process.pid"
-              class="proc-row"
-            >
-              <span class="proc-name" :title="basename(process.name)">
-                {{ basename(process.name) }}
-              </span>
-              <span class="proc-pid">pid={{ process.pid }}</span>
-            </div>
-            <template v-if="(module.failed ?? []).length > 0">
-              <div class="proc-failed-title">
-                {{ t("modules.failedTitle") }}
+                <span class="proc-name">{{ field.label }}</span>
+                <span class="proc-name" :title="field.value">{{
+                  field.value
+                }}</span>
+              </div>
+            </template>
+            <template v-else>
+              <div class="module-control-row">
+                <span>{{ t("modules.control") }}</span>
+                <m3e-switch
+                  :checked="module.disabled !== true"
+                  :disabled="toggling.has(module.id) || !canControl(module)"
+                  :aria-label="
+                    t(module.disabled ? 'modules.enable' : 'modules.disable')
+                  "
+                  @change.stop="toggleModule(module, $event)"
+                />
               </div>
               <div
-                v-for="failure in module.failed ?? []"
-                :key="`${failure.name}-${failure.reason}`"
-                class="proc-failed-row"
+                v-for="declaration in module.declarations"
+                :key="`${module.id}:${declarationKey(declaration.library, declaration.service)}`"
+                class="module-control-row module-declaration-row"
               >
-                <span class="proc-name" :title="basename(failure.name)">
-                  {{ basename(failure.name) }}
+                <span class="module-declaration-label">
+                  {{ declaration.library }} · {{ declaration.service }}
                 </span>
-                <div class="proc-failed-reason">
-                  <div :title="failure.reason">{{ failure.reason }}</div>
-                  <small
-                    v-if="
-                      failure.pid !== undefined ||
-                      failure.lastSeenMs !== undefined
-                    "
-                  >
-                    {{ formatFailureMetadata(failure) }}
-                  </small>
-                  <div>
-                    <CopyFailure :module="module" :failure="failure" />
+                <m3e-switch
+                  :checked="declaration.enabled"
+                  :disabled="
+                    toggling.has(
+                      `${module.id}:${declarationKey(declaration.library, declaration.service)}`,
+                    )
+                  "
+                  @change.stop="
+                    toggleDeclaration(
+                      module,
+                      declaration.library,
+                      declaration.service,
+                      $event,
+                    )
+                  "
+                />
+                <m3e-button
+                  variant="text"
+                  @click.stop="
+                    reloadDeclaration(
+                      module,
+                      declaration.library,
+                      declaration.service,
+                    )
+                  "
+                >
+                  {{ t("modules.reload") }}
+                </m3e-button>
+              </div>
+              <div v-if="module.version" class="proc-row">
+                <span class="proc-name">{{ t("info.version") }}</span>
+                <span class="proc-name" :title="module.version">{{
+                  module.version
+                }}</span>
+              </div>
+              <div v-if="module.missingLibraries?.length" class="proc-row">
+                <MissingLibraryList :libraries="module.missingLibraries" />
+              </div>
+              <div
+                v-if="!moduleStatusKey(module) && module.processes.length === 0"
+                class="proc-empty"
+              >
+                —
+              </div>
+              <div
+                v-for="process in module.processes"
+                :key="process.pid"
+                class="proc-row"
+              >
+                <span class="proc-name" :title="basename(process.name)">
+                  {{ basename(process.name) }}
+                </span>
+                <span class="proc-pid">pid={{ process.pid }}</span>
+              </div>
+              <template v-if="(module.failed ?? []).length > 0">
+                <div class="proc-failed-title">
+                  {{ t("modules.failedTitle") }}
+                </div>
+                <div
+                  v-for="failure in module.failed ?? []"
+                  :key="`${failure.name}-${failure.reason}`"
+                  class="proc-failed-row"
+                >
+                  <span class="proc-name" :title="basename(failure.name)">
+                    {{ basename(failure.name) }}
+                  </span>
+                  <div class="proc-failed-reason">
+                    <div :title="failure.reason">{{ failure.reason }}</div>
+                    <small
+                      v-if="
+                        failure.pid !== undefined ||
+                        failure.lastSeenMs !== undefined
+                      "
+                    >
+                      {{ formatFailureMetadata(failure) }}
+                    </small>
+                    <div>
+                      <CopyFailure :module="module" :failure="failure" />
+                    </div>
                   </div>
                 </div>
-              </div>
+              </template>
             </template>
           </div>
         </m3e-expandable-list-item>

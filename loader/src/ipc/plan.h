@@ -28,12 +28,15 @@
 namespace znn::ipc {
 
 constexpr uint32_t kPlanMagic = 0x5A4E4E31;  //"ZNN1"
-constexpr uint32_t kPlanVersion = 6;
+constexpr uint32_t kPlanVersion = 8;
 constexpr uint32_t kPlanAllowInlineChain = 1u << 0;
+constexpr uint32_t kPlanBuiltinZygisk = 1u << 1;
+constexpr uint32_t kPlanAnonymousMemory = 1u << 2;
 
 constexpr uint32_t kPlanModuleCompanion = 1u << 0;
+constexpr uint32_t kPlanModuleZygisk = 1u << 1;
 
-constexpr size_t kPlanMaxModules = 32;
+constexpr size_t kPlanMaxModules = 64;
 constexpr size_t kPlanMaxBytes = 32 * 1024;
 
 constexpr size_t kChannelNameMax = 96;
@@ -59,6 +62,7 @@ struct Plan {
   uint32_t nonce;
   uint8_t token[kCompanionTokenBytes];
   int32_t loader_fd;
+  int32_t zygisk_fd;
   int32_t inline_fd;
   int32_t inline_fallback_fd;
   int32_t plt_fd;
@@ -75,11 +79,12 @@ struct Plan {
 constexpr size_t kPlanHeaderSize = sizeof(Plan);
 constexpr size_t kPlanModuleSize = sizeof(PlanModule);
 
-static_assert(kPlanHeaderSize == 108,
-              "the boot plan header must stay 108 bytes");
+static_assert(kPlanHeaderSize == 112,
+              "the boot plan header must stay 112 bytes");
 static_assert(kPlanModuleSize == 20, "a boot plan module must stay 20 bytes");
 
 size_t channelName(uint32_t nonce, uint32_t index, char* out);
 size_t directChannelName(uint32_t nonce, uint32_t index, char* out);
+size_t directoryChannelName(uint32_t nonce, char* out);
 
 }  // namespace znn::ipc

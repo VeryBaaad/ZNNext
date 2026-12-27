@@ -27,7 +27,10 @@
 namespace znn::module {
 
 void ensureCoreAtforkRegistered();
+bool coreAtforkRemovable();
+bool removeCoreAtforkRegistered();
 void loadAll(Plan& plan);
 bool reloadModule(const std::string& path);
+bool hasLoadedModules();
 
 }  // namespace znn::module

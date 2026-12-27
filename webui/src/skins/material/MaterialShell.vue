@@ -26,16 +26,16 @@ import { watch } from "vue";
 
 import type { HookConfig } from "../../api/config";
 import type { DaemonStatus } from "../../api/daemon";
-import type { ZnnModule } from "../../api/modules";
+import type { ZnnModule, ZygiskModule } from "../../api/modules";
 import type { SystemInfo } from "../../api/system";
 import RefreshSection from "../../components/RefreshSection.vue";
-import PluginsCard from "../../components/PluginsCard.vue";
 import { themeScheme } from "../../theme";
 import MaterialConfigCard from "./MaterialConfigCard.vue";
 import MaterialEmptyCard from "./MaterialEmptyCard.vue";
 import MaterialFooter from "./MaterialFooter.vue";
 import MaterialInfoCard from "./MaterialInfoCard.vue";
 import MaterialModulesCard from "./MaterialModulesCard.vue";
+import MaterialPluginsCard from "./MaterialPluginsCard.vue";
 import MaterialStatusCard from "./MaterialStatusCard.vue";
 import MaterialTopBar from "./MaterialTopBar.vue";
 import {
@@ -50,6 +50,7 @@ const props = defineProps<{
   status: DaemonStatus | null;
   system: SystemInfo | null;
   modules: ZnnModule[] | null;
+  zygiskModules: ZygiskModule[] | null;
   config: HookConfig | null;
 }>();
 
@@ -91,10 +92,19 @@ watch(
         <MaterialConfigCard v-if="props.config" :config="props.config" />
       </RefreshSection>
       <RefreshSection section="plugins">
-        <PluginsCard />
+        <MaterialPluginsCard />
       </RefreshSection>
       <RefreshSection section="modules">
-        <MaterialModulesCard v-if="props.modules" :modules="props.modules" />
+        <MaterialModulesCard
+          v-if="props.modules?.length"
+          :modules="props.modules"
+        />
+      </RefreshSection>
+      <RefreshSection section="zygiskModules">
+        <MaterialModulesCard
+          v-if="props.zygiskModules?.length"
+          :modules="props.zygiskModules"
+        />
       </RefreshSection>
     </template>
     <MaterialEmptyCard v-else />

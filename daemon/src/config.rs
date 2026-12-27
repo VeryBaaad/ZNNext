@@ -53,6 +53,22 @@ pub const HOT_UPDATE_FALSE: &str = "false";
 pub const CHAIN_INLINE_HOOK_TRUE: &str = "true";
 pub const CHAIN_INLINE_HOOK_FALSE: &str = "false";
 
+pub const BUILTIN_ZYGISK_TRUE: &str = "true";
+pub const BUILTIN_ZYGISK_FALSE: &str = "false";
+
+pub const ISOLATE_ZYGOTE_NEXT_TRUE: &str = "true";
+pub const ISOLATE_ZYGOTE_NEXT_FALSE: &str = "false";
+
+pub const ANONYMOUS_MEMORY_TRUE: &str = "true";
+pub const ANONYMOUS_MEMORY_FALSE: &str = "false";
+
+pub const INJECT_ZYGOTE_TRUE: &str = "true";
+pub const INJECT_ZYGOTE_FALSE: &str = "false";
+
+pub const DENYLIST_DISABLED: &str = "disabled";
+pub const DENYLIST_ENFORCED: &str = "enforced";
+pub const DENYLIST_UMOUNT_ONLY: &str = "umount_only";
+
 pub const LINKER_DYNAMIC: &str = "dynamic";
 pub const LINKER_CSOLOADER: &str = "csoloader";
 pub const LINKER_YUKILINKER: &str = "yukilinker";
@@ -78,6 +94,18 @@ pub struct HookConfig {
     pub plugin_updates: String,
     #[serde(default = "chain_inline_hook_default")]
     pub chain_inline_hook: String,
+    #[serde(default = "builtin_zygisk_default")]
+    pub builtin_zygisk: String,
+    #[serde(default = "isolate_zygote_next_default")]
+    pub isolate_zygote_next: String,
+    #[serde(default = "anonymous_memory_default")]
+    pub anonymous_memory: String,
+    #[serde(default = "inject_zygote_default")]
+    pub inject_zygote: String,
+    #[serde(default = "inject_zygote_default")]
+    pub inject_zygote_secondary: String,
+    #[serde(default = "denylist_policy_default")]
+    pub denylist_policy: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,6 +135,18 @@ pub struct HookConfigReport {
     plugin_updates: HookOption,
     #[serde(rename = "chainInlineHook")]
     chain_inline_hook: HookOption,
+    #[serde(rename = "builtinZygisk")]
+    builtin_zygisk: HookOption,
+    #[serde(rename = "isolateZygoteNext")]
+    isolate_zygote_next: HookOption,
+    #[serde(rename = "anonymousMemory")]
+    anonymous_memory: HookOption,
+    #[serde(rename = "injectZygote")]
+    inject_zygote: HookOption,
+    #[serde(rename = "injectZygoteSecondary")]
+    inject_zygote_secondary: HookOption,
+    #[serde(rename = "denylistPolicy")]
+    denylist_policy: HookOption,
 }
 
 pub(crate) fn inline_hook_options_for(abi: &str) -> Vec<String> {
@@ -209,12 +249,62 @@ pub fn chain_inline_hook_options() -> Vec<String> {
         .to_vec()
 }
 
+pub fn builtin_zygisk_options() -> Vec<String> {
+    [BUILTIN_ZYGISK_TRUE, BUILTIN_ZYGISK_FALSE]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+pub fn isolate_zygote_next_options() -> Vec<String> {
+    [ISOLATE_ZYGOTE_NEXT_TRUE, ISOLATE_ZYGOTE_NEXT_FALSE]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+pub fn anonymous_memory_options() -> Vec<String> {
+    [ANONYMOUS_MEMORY_TRUE, ANONYMOUS_MEMORY_FALSE]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+pub fn inject_zygote_options() -> Vec<String> {
+    [INJECT_ZYGOTE_TRUE, INJECT_ZYGOTE_FALSE]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+pub fn denylist_policy_options() -> Vec<String> {
+    [DENYLIST_DISABLED, DENYLIST_ENFORCED, DENYLIST_UMOUNT_ONLY]
+        .map(str::to_owned)
+        .to_vec()
+}
+
 fn plugin_updates_default() -> String {
     "false".to_owned()
 }
 
 fn chain_inline_hook_default() -> String {
     CHAIN_INLINE_HOOK_FALSE.to_owned()
+}
+
+fn builtin_zygisk_default() -> String {
+    BUILTIN_ZYGISK_FALSE.to_owned()
+}
+
+fn isolate_zygote_next_default() -> String {
+    ISOLATE_ZYGOTE_NEXT_FALSE.to_owned()
+}
+
+fn anonymous_memory_default() -> String {
+    ANONYMOUS_MEMORY_FALSE.to_owned()
+}
+
+fn inject_zygote_default() -> String {
+    INJECT_ZYGOTE_TRUE.to_owned()
+}
+
+fn denylist_policy_default() -> String {
+    DENYLIST_DISABLED.to_owned()
 }
 
 fn linker_default() -> String {
@@ -246,6 +336,12 @@ impl HookConfig {
             "hot-update" => Some(hot_update_options()),
             "plugin-updates" => Some(plugin_updates_options()),
             "chain-inline-hook" => Some(chain_inline_hook_options()),
+            "builtin-zygisk" => Some(builtin_zygisk_options()),
+            "isolate-zygote-next" => Some(isolate_zygote_next_options()),
+            "anonymous-memory" => Some(anonymous_memory_options()),
+            "inject-zygote" => Some(inject_zygote_options()),
+            "inject-zygote-secondary" => Some(inject_zygote_options()),
+            "denylist-policy" => Some(denylist_policy_options()),
             _ => None,
         }
     }
@@ -263,6 +359,12 @@ impl HookConfig {
             "hot-update" => self.hot_update = value.to_owned(),
             "plugin-updates" => self.plugin_updates = value.to_owned(),
             "chain-inline-hook" => self.chain_inline_hook = value.to_owned(),
+            "builtin-zygisk" => self.builtin_zygisk = value.to_owned(),
+            "isolate-zygote-next" => self.isolate_zygote_next = value.to_owned(),
+            "anonymous-memory" => self.anonymous_memory = value.to_owned(),
+            "inject-zygote" => self.inject_zygote = value.to_owned(),
+            "inject-zygote-secondary" => self.inject_zygote_secondary = value.to_owned(),
+            "denylist-policy" => self.denylist_policy = value.to_owned(),
             _ => {}
         }
     }
@@ -332,6 +434,30 @@ impl HookConfig {
                 value: self.chain_inline_hook.clone(),
                 options: chain_inline_hook_options(),
             },
+            builtin_zygisk: HookOption {
+                value: self.builtin_zygisk.clone(),
+                options: builtin_zygisk_options(),
+            },
+            isolate_zygote_next: HookOption {
+                value: self.isolate_zygote_next.clone(),
+                options: isolate_zygote_next_options(),
+            },
+            anonymous_memory: HookOption {
+                value: self.anonymous_memory.clone(),
+                options: anonymous_memory_options(),
+            },
+            inject_zygote: HookOption {
+                value: self.inject_zygote.clone(),
+                options: inject_zygote_options(),
+            },
+            inject_zygote_secondary: HookOption {
+                value: self.inject_zygote_secondary.clone(),
+                options: inject_zygote_options(),
+            },
+            denylist_policy: HookOption {
+                value: self.denylist_policy.clone(),
+                options: denylist_policy_options(),
+            },
         }
     }
 }
@@ -399,6 +525,12 @@ fn effective_from(stored: Option<StoredConfig>) -> HookConfig {
         hot_update: HOT_UPDATE_FALSE.to_owned(),
         plugin_updates: plugin_updates_default(),
         chain_inline_hook: chain_inline_hook_default(),
+        builtin_zygisk: builtin_zygisk_default(),
+        isolate_zygote_next: isolate_zygote_next_default(),
+        anonymous_memory: anonymous_memory_default(),
+        inject_zygote: inject_zygote_default(),
+        inject_zygote_secondary: inject_zygote_default(),
+        denylist_policy: denylist_policy_default(),
     };
 
     let Some(stored) = stored else {
@@ -441,6 +573,24 @@ fn effective_from(stored: Option<StoredConfig>) -> HookConfig {
     if option_in(&chain_inline_hook_options(), &stored.chain_inline_hook) {
         config.chain_inline_hook = stored.chain_inline_hook;
     }
+    if option_in(&builtin_zygisk_options(), &stored.builtin_zygisk) {
+        config.builtin_zygisk = stored.builtin_zygisk;
+    }
+    if option_in(&isolate_zygote_next_options(), &stored.isolate_zygote_next) {
+        config.isolate_zygote_next = stored.isolate_zygote_next;
+    }
+    if option_in(&anonymous_memory_options(), &stored.anonymous_memory) {
+        config.anonymous_memory = stored.anonymous_memory;
+    }
+    if option_in(&inject_zygote_options(), &stored.inject_zygote) {
+        config.inject_zygote = stored.inject_zygote;
+    }
+    if option_in(&inject_zygote_options(), &stored.inject_zygote_secondary) {
+        config.inject_zygote_secondary = stored.inject_zygote_secondary;
+    }
+    if option_in(&denylist_policy_options(), &stored.denylist_policy) {
+        config.denylist_policy = stored.denylist_policy;
+    }
     config
 }
 
@@ -462,14 +612,20 @@ fn file_contents(config: &HookConfig) -> String {
         contents.push_str(&format!("plt_hook32={value}\n"));
     }
     contents.push_str(&format!(
-        "mode={}\nlinker={}\ndebugdata={}\ndisable_zn={}\nhot_update={}\nplugin_updates={}\nchain_inline_hook={}\n",
+        "mode={}\nlinker={}\ndebugdata={}\ndisable_zn={}\nhot_update={}\nplugin_updates={}\nchain_inline_hook={}\nbuiltin_zygisk={}\nisolate_zygote_next={}\nanonymous_memory={}\ninject_zygote={}\ninject_zygote_secondary={}\ndenylist_policy={}\n",
         config.mode,
         config.linker,
         config.debugdata,
         config.disable_zn,
         config.hot_update,
         config.plugin_updates,
-        config.chain_inline_hook
+        config.chain_inline_hook,
+        config.builtin_zygisk,
+        config.isolate_zygote_next,
+        config.anonymous_memory,
+        config.inject_zygote,
+        config.inject_zygote_secondary,
+        config.denylist_policy
     ));
     contents
 }
@@ -486,6 +642,12 @@ struct StoredConfig {
     hot_update: String,
     plugin_updates: String,
     chain_inline_hook: String,
+    builtin_zygisk: String,
+    isolate_zygote_next: String,
+    anonymous_memory: String,
+    inject_zygote: String,
+    inject_zygote_secondary: String,
+    denylist_policy: String,
 }
 
 fn read_file() -> io::Result<StoredConfig> {
@@ -505,6 +667,12 @@ fn parse_file(contents: &str) -> StoredConfig {
         hot_update: String::new(),
         plugin_updates: String::new(),
         chain_inline_hook: String::new(),
+        builtin_zygisk: String::new(),
+        isolate_zygote_next: String::new(),
+        anonymous_memory: String::new(),
+        inject_zygote: String::new(),
+        inject_zygote_secondary: String::new(),
+        denylist_policy: String::new(),
     };
 
     for line in contents.lines() {
@@ -530,6 +698,12 @@ fn parse_file(contents: &str) -> StoredConfig {
             "hot_update" => stored.hot_update = value.to_owned(),
             "plugin_updates" => stored.plugin_updates = value.to_owned(),
             "chain_inline_hook" => stored.chain_inline_hook = value.to_owned(),
+            "builtin_zygisk" => stored.builtin_zygisk = value.to_owned(),
+            "isolate_zygote_next" => stored.isolate_zygote_next = value.to_owned(),
+            "anonymous_memory" => stored.anonymous_memory = value.to_owned(),
+            "inject_zygote" => stored.inject_zygote = value.to_owned(),
+            "inject_zygote_secondary" => stored.inject_zygote_secondary = value.to_owned(),
+            "denylist_policy" => stored.denylist_policy = value.to_owned(),
             _ => {}
         }
     }
@@ -554,6 +728,12 @@ mod tests {
             hot_update: HOT_UPDATE_FALSE.to_owned(),
             plugin_updates: plugin_updates_default(),
             chain_inline_hook: chain_inline_hook_default(),
+            builtin_zygisk: builtin_zygisk_default(),
+            isolate_zygote_next: isolate_zygote_next_default(),
+            anonymous_memory: anonymous_memory_default(),
+            inject_zygote: inject_zygote_default(),
+            inject_zygote_secondary: inject_zygote_default(),
+            denylist_policy: denylist_policy_default(),
         };
 
         assert_eq!(
@@ -563,6 +743,81 @@ mod tests {
         config.set("hot-update", HOT_UPDATE_TRUE);
         assert_eq!(config.hot_update, HOT_UPDATE_TRUE);
         assert_eq!(config.report().hot_update.value, HOT_UPDATE_TRUE);
+    }
+
+    #[test]
+    fn anonymous_memory_defaults_off_and_round_trips() {
+        let mut config = defaults();
+        assert_eq!(config.anonymous_memory, ANONYMOUS_MEMORY_FALSE);
+        assert_eq!(
+            HookConfig::options("anonymous-memory"),
+            Some(anonymous_memory_options())
+        );
+        config.set("anonymous-memory", ANONYMOUS_MEMORY_TRUE);
+        assert_eq!(
+            config.report().anonymous_memory.value,
+            ANONYMOUS_MEMORY_TRUE
+        );
+        let persisted = effective_from(Some(parse_file(&file_contents(&config))));
+        assert_eq!(persisted.anonymous_memory, ANONYMOUS_MEMORY_TRUE);
+    }
+
+    #[test]
+    fn isolate_zygote_next_defaults_off_and_round_trips() {
+        let mut config = defaults();
+        assert_eq!(config.isolate_zygote_next, ISOLATE_ZYGOTE_NEXT_FALSE);
+        assert_eq!(
+            HookConfig::options("isolate-zygote-next"),
+            Some(isolate_zygote_next_options())
+        );
+        config.set("isolate-zygote-next", ISOLATE_ZYGOTE_NEXT_TRUE);
+        assert_eq!(
+            config.report().isolate_zygote_next.value,
+            ISOLATE_ZYGOTE_NEXT_TRUE
+        );
+        let persisted = effective_from(Some(parse_file(&file_contents(&config))));
+        assert_eq!(persisted.isolate_zygote_next, ISOLATE_ZYGOTE_NEXT_TRUE);
+    }
+
+    #[test]
+    fn zygote_injection_defaults_on_and_round_trips() {
+        let mut config = defaults();
+        assert_eq!(config.inject_zygote, INJECT_ZYGOTE_TRUE);
+        assert_eq!(config.inject_zygote_secondary, INJECT_ZYGOTE_TRUE);
+        assert_eq!(
+            HookConfig::options("inject-zygote"),
+            Some(inject_zygote_options())
+        );
+        assert_eq!(
+            HookConfig::options("inject-zygote-secondary"),
+            Some(inject_zygote_options())
+        );
+        config.set("inject-zygote", INJECT_ZYGOTE_FALSE);
+        config.set("inject-zygote-secondary", INJECT_ZYGOTE_FALSE);
+        assert_eq!(config.report().inject_zygote.value, INJECT_ZYGOTE_FALSE);
+        assert_eq!(
+            config.report().inject_zygote_secondary.value,
+            INJECT_ZYGOTE_FALSE
+        );
+        let persisted = effective_from(Some(parse_file(&file_contents(&config))));
+        assert_eq!(persisted.inject_zygote, INJECT_ZYGOTE_FALSE);
+        assert_eq!(persisted.inject_zygote_secondary, INJECT_ZYGOTE_FALSE);
+    }
+
+    #[test]
+    fn denylist_policy_defaults_disabled_and_round_trips() {
+        let mut config = defaults();
+        assert_eq!(config.denylist_policy, DENYLIST_DISABLED);
+        assert_eq!(
+            HookConfig::options("denylist-policy"),
+            Some(denylist_policy_options())
+        );
+        config.set("denylist-policy", DENYLIST_ENFORCED);
+        assert_eq!(config.report().denylist_policy.value, DENYLIST_ENFORCED);
+        let persisted = effective_from(Some(parse_file(&file_contents(&config))));
+        assert_eq!(persisted.denylist_policy, DENYLIST_ENFORCED);
+        config.set("denylist-policy", DENYLIST_UMOUNT_ONLY);
+        assert_eq!(config.report().denylist_policy.value, DENYLIST_UMOUNT_ONLY);
     }
 
     #[test]

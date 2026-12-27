@@ -21,26 +21,27 @@
  */
 
 import { kButton, kList, kListItem, kToggle } from "konsta/vue";
-import { computed, ref } from "vue";
+import { ref } from "vue";
 
-import { moduleStatusKey, type ZnnModule } from "../../api/modules";
+import {
+  moduleStatusKey,
+  type ModuleEntry,
+  type ZnnModule,
+} from "../../api/modules";
 import CopyFailure from "../../components/CopyFailure.vue";
 import MissingLibraryList from "../../components/MissingLibraryList.vue";
 import { useAppActions } from "../../composables/app-actions";
 import { t } from "../../i18n";
 import { formatFailureMetadata } from "../../util/failure-metadata";
+import { zygiskAbiLabels, zygiskDetails } from "../../util/zygisk-module";
 import IosTag from "./IosTag.vue";
 
-const props = defineProps<{ modules: ZnnModule[] }>();
+const props = defineProps<{ modules: ModuleEntry[]; title: string }>();
 const actions = useAppActions();
 const toggling = ref(new Set<string>());
 const failure = ref("");
 
 const expanded = ref(new Set<string>());
-
-const title = computed(() =>
-  t("zn.modules.title", { n: props.modules.length }),
-);
 
 function toggle(id: string): void {
   const next = new Set(expanded.value);
@@ -53,7 +54,7 @@ function failures(module: ZnnModule): number {
   return (module.failed ?? []).length;
 }
 
-function tagsSlot(module: ZnnModule): "after" | "subtitle" {
+function tagsSlot(module: ModuleEntry): "after" | "subtitle" {
   return moduleStatusKey(module) ? "subtitle" : "after";
 }
 
@@ -120,14 +121,9 @@ async function reloadDeclaration(
 
 <template>
   <section class="ios-section">
-    <h2 class="ios-section-title">{{ title }}</h2>
+    <h2 class="ios-section-title">{{ props.title }}</h2>
 
     <k-list inset strong class="ios-list">
-      <k-list-item
-        v-if="props.modules.length === 0"
-        :title="t('zn.modules.empty')"
-      />
-
       <template v-for="module in props.modules" :key="module.id">
         <k-list-item
           class="ios-module-item"
@@ -144,7 +140,17 @@ async function reloadDeclaration(
             <span class="ios-module-name">{{ module.name }}</span>
           </template>
           <template #[tagsSlot(module)]>
+            <div v-if="'abis' in module" class="ios-zygisk-abis">
+              <IosTag
+                v-for="label in zygiskAbiLabels(module)"
+                :key="label"
+                :aria-label="t('zygisk.abi', { n: label })"
+                tone="info"
+                >{{ label }}</IosTag
+              >
+            </div>
             <div
+              v-else
               class="ios-module-tags"
               :class="{ 'has-module-status': moduleStatusKey(module) }"
             >
@@ -169,116 +175,137 @@ async function reloadDeclaration(
         </k-list-item>
 
         <template v-if="expanded.has(module.id)">
-          <k-list-item class="ios-child-item" :title="t('modules.control')">
-            <template #after>
-              <k-toggle
-                :checked="module.disabled !== true"
-                :disabled="toggling.has(module.id) || !canControl(module)"
-                @change="toggleModule(module, $event)"
+          <template v-if="'abis' in module">
+            <k-list-item
+              v-for="field in zygiskDetails(module)"
+              :key="field.label"
+              class="ios-child-item"
+              title-font-size-ios="text-[15px]"
+              :title="field.label"
+            >
+              <template #after
+                ><span class="ios-value" :title="field.value">{{
+                  field.value
+                }}</span></template
               >
-                <span class="sr-only">{{ t("modules.control") }}</span>
-              </k-toggle>
-            </template>
-          </k-list-item>
-          <k-list-item
-            v-for="declaration in module.declarations"
-            :key="`${module.id}:${declaration.library}:${declaration.service}`"
-            class="ios-child-item"
-            :title="`${declaration.library} · ${declaration.service}`"
-          >
-            <template #after>
-              <k-toggle
-                :checked="declaration.enabled"
-                :disabled="!canControl(module)"
-                @change="
-                  toggleDeclaration(
-                    module,
-                    declaration.library,
-                    declaration.service,
-                    $event,
-                  )
-                "
-              />
-            </template>
-          </k-list-item>
-          <k-list-item
-            v-for="declaration in module.declarations"
-            :key="`reload-${module.id}:${declaration.library}:${declaration.service}`"
-            class="ios-child-item"
-            :title="t('modules.reload')"
-            :subtitle="`${declaration.library} · ${declaration.service}`"
-          >
-            <template #after>
-              <k-button
-                small
-                @click="
-                  reloadDeclaration(
-                    module,
-                    declaration.library,
-                    declaration.service,
-                  )
-                "
-              >
-                {{ t("modules.reload") }}
-              </k-button>
-            </template>
-          </k-list-item>
-          <k-list-item v-if="failure" class="ios-child-item" :title="failure" />
-          <k-list-item
-            v-if="module.version"
-            class="ios-child-item"
-            title-font-size-ios="text-[15px]"
-            :title="t('info.version')"
-          >
-            <template #after>
-              <span class="ios-value" :title="module.version">{{
-                module.version
-              }}</span>
-            </template>
-          </k-list-item>
-          <k-list-item
-            v-if="module.missingLibraries?.length"
-            class="ios-child-item"
-          >
-            <template #inner>
-              <MissingLibraryList :libraries="module.missingLibraries" />
-            </template>
-          </k-list-item>
-          <k-list-item
-            v-for="process in module.processes"
-            :key="`proc-${module.id}-${process.pid}`"
-            class="ios-child-item"
-            title-font-size-ios="text-[15px]"
-            :title="basename(process.name)"
-            :after="`pid=${process.pid}`"
-          />
-          <k-list-item
-            v-if="
-              !moduleStatusKey(module) &&
-              module.processes.length === 0 &&
-              failures(module) === 0
-            "
-            class="ios-child-item"
-            title-font-size-ios="text-[15px]"
-            :title="t('modules.noProcesses')"
-          />
-          <k-list-item
-            v-for="failure in module.failed ?? []"
-            :key="`fail-${module.id}-${failure.name}-${failure.reason}`"
-            class="ios-child-item"
-            title-font-size-ios="text-[15px]"
-            :title="basename(failure.name)"
-            :subtitle="formatFailureMetadata(failure)"
-          >
-            <template #after>
-              <span class="ios-failure" :title="failure.reason">
-                {{ failure.reason }}
-              </span>
-            </template>
-            <template #inner>
-              <CopyFailure :module="module" :failure="failure" />
-            </template>
-          </k-list-item>
+            </k-list-item>
+          </template>
+          <template v-else>
+            <k-list-item class="ios-child-item" :title="t('modules.control')">
+              <template #after>
+                <k-toggle
+                  :checked="module.disabled !== true"
+                  :disabled="toggling.has(module.id) || !canControl(module)"
+                  @change="toggleModule(module, $event)"
+                >
+                  <span class="sr-only">{{ t("modules.control") }}</span>
+                </k-toggle>
+              </template>
+            </k-list-item>
+            <k-list-item
+              v-for="declaration in module.declarations"
+              :key="`${module.id}:${declaration.library}:${declaration.service}`"
+              class="ios-child-item"
+              :title="`${declaration.library} · ${declaration.service}`"
+            >
+              <template #after>
+                <k-toggle
+                  :checked="declaration.enabled"
+                  :disabled="!canControl(module)"
+                  @change="
+                    toggleDeclaration(
+                      module,
+                      declaration.library,
+                      declaration.service,
+                      $event,
+                    )
+                  "
+                />
+              </template>
+            </k-list-item>
+            <k-list-item
+              v-for="declaration in module.declarations"
+              :key="`reload-${module.id}:${declaration.library}:${declaration.service}`"
+              class="ios-child-item"
+              :title="t('modules.reload')"
+              :subtitle="`${declaration.library} · ${declaration.service}`"
+            >
+              <template #after>
+                <k-button
+                  small
+                  @click="
+                    reloadDeclaration(
+                      module,
+                      declaration.library,
+                      declaration.service,
+                    )
+                  "
+                >
+                  {{ t("modules.reload") }}
+                </k-button>
+              </template>
+            </k-list-item>
+            <k-list-item
+              v-if="failure"
+              class="ios-child-item"
+              :title="failure"
+            />
+            <k-list-item
+              v-if="module.version"
+              class="ios-child-item"
+              title-font-size-ios="text-[15px]"
+              :title="t('info.version')"
+            >
+              <template #after>
+                <span class="ios-value" :title="module.version">{{
+                  module.version
+                }}</span>
+              </template>
+            </k-list-item>
+            <k-list-item
+              v-if="module.missingLibraries?.length"
+              class="ios-child-item"
+            >
+              <template #inner>
+                <MissingLibraryList :libraries="module.missingLibraries" />
+              </template>
+            </k-list-item>
+            <k-list-item
+              v-for="process in module.processes"
+              :key="`proc-${module.id}-${process.pid}`"
+              class="ios-child-item"
+              title-font-size-ios="text-[15px]"
+              :title="basename(process.name)"
+              :after="`pid=${process.pid}`"
+            />
+            <k-list-item
+              v-if="
+                !moduleStatusKey(module) &&
+                module.processes.length === 0 &&
+                failures(module) === 0
+              "
+              class="ios-child-item"
+              title-font-size-ios="text-[15px]"
+              :title="t('modules.noProcesses')"
+            />
+            <k-list-item
+              v-for="failure in module.failed ?? []"
+              :key="`fail-${module.id}-${failure.name}-${failure.reason}`"
+              class="ios-child-item"
+              title-font-size-ios="text-[15px]"
+              :title="basename(failure.name)"
+              :subtitle="formatFailureMetadata(failure)"
+            >
+              <template #after>
+                <span class="ios-failure" :title="failure.reason">
+                  {{ failure.reason }}
+                </span>
+              </template>
+              <template #inner>
+                <CopyFailure :module="module" :failure="failure" />
+              </template>
+            </k-list-item>
+          </template>
         </template>
       </template>
     </k-list>

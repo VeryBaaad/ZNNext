@@ -261,11 +261,28 @@ def copy_webroot(stage):
 
 def required_artifacts(variant):
     artifacts = []
+    configured = os.environ.get("ZNN_COMPONENTS", "")
+    components = (
+        {part.strip() for part in configured.split(",") if part.strip()}
+        if configured
+        else {"loader", "daemon", "webui", "zygisk"}
+    )
     for abi in znn.selected_abis(os.environ.get("ZNN_ABIS")):
         loader = Path(abi) / "libzn_loader.so"
+        zygisk = Path(abi) / "libzygisk.so"
         daemon = Path(abi) / "znnd"
-        artifacts.append((znn.loader_output(variant) / loader, Path("lib") / loader))
-        artifacts.append((znn.daemon_output(variant) / daemon, Path("bin") / daemon))
+        if "loader" in components:
+            artifacts.append(
+                (znn.loader_output(variant) / loader, Path("lib") / loader)
+            )
+        if "zygisk" in components:
+            artifacts.append(
+                (znn.zygisk_output(variant) / zygisk, Path("lib") / zygisk)
+            )
+        if "daemon" in components:
+            artifacts.append(
+                (znn.daemon_output(variant) / daemon, Path("bin") / daemon)
+            )
 
     missing = [
         source.relative_to(ROOT) for source, _ in artifacts if not source.is_file()
@@ -312,6 +329,8 @@ def sign_stage(stage, packaged_abis=None):
             ("bin/znnd", f"bin/{abi}/znnd"),
             ("lib/libzn_loader.so", f"lib/{abi32}/libzn_loader.so"),
             ("lib64/libzn_loader.so", f"lib/{abi64}/libzn_loader.so"),
+            ("lib/libzygisk.so", f"lib/{abi32}/libzygisk.so"),
+            ("lib64/libzygisk.so", f"lib/{abi64}/libzygisk.so"),
         ]
         if abi != abi32:
             entries.append(("bin/znnd32", f"bin/{abi32}/znnd"))

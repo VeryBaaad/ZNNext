@@ -23,7 +23,7 @@
 import { computed } from "vue";
 
 import type { DaemonStatus } from "../../api/daemon";
-import type { ZnnModule } from "../../api/modules";
+import type { ZnnModule, ZygiskModule } from "../../api/modules";
 import { cleanVersion, type RootImplementation } from "../../api/system";
 import RefreshSection from "../../components/RefreshSection.vue";
 import StatusUpdated from "../../components/StatusUpdated.vue";
@@ -40,6 +40,7 @@ const props = defineProps<{
   status: DaemonStatus | null;
   root: RootImplementation | null;
   modules: ZnnModule[] | null;
+  zygiskModules: ZygiskModule[] | null;
   refreshing: boolean;
 }>();
 
@@ -115,10 +116,18 @@ const daemonLabel = computed(() => {
 
     <RefreshSection section="modules">
       <ZnCollapse
-        v-if="props.modules"
+        v-if="props.modules?.length"
         :title="t('zn.modules.title', { n: props.modules.length })"
       >
         <ZnModuleList :modules="props.modules" />
+      </ZnCollapse>
+    </RefreshSection>
+    <RefreshSection section="zygiskModules">
+      <ZnCollapse
+        v-if="props.zygiskModules?.length"
+        :title="t('zygisk.modules.title', { n: props.zygiskModules.length })"
+      >
+        <ZnModuleList :modules="props.zygiskModules" />
       </ZnCollapse>
     </RefreshSection>
   </ZnCard>

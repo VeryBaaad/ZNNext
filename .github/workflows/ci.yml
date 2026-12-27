@@ -118,6 +118,55 @@ jobs:
           path: stage.tar
           retention-days: 1
           if-no-files-found: error
+  zygisk:
+    name: Zygisk (${{ matrix.abi }}, ${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64, x86, riscv64]
+        variant: [release, debug]
+        include:
+          - variant: release
+            task: assembleRelease
+          - variant: debug
+            task: assembleDebug
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          log-accepted-android-sdk-licenses: 'false'
+          accept-android-sdk-licenses: 'true'
+          packages: 'ndk;30.0.16248370'
+      - name: Cache zygisk SDK dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            loader/build/deps
+          key: zygisk-deps-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('build.py', 'loader/build.py', 'zygisk/build.py') }}
+          restore-keys: |
+            zygisk-deps-${{ runner.os }}-${{ matrix.abi }}-
+      - name: Build zygisk
+        run: python3 build.py ${{ matrix.task }} --components zygisk --abis ${{ matrix.abi }} --opt perf --split-debug-symbols
+      - name: Pack zygisk stage
+        run: |
+          test -f "zygisk/build/${{ matrix.variant }}/${{ matrix.abi }}/libzygisk.so"
+          test -f "zygisk/build/${{ matrix.variant }}/${{ matrix.abi }}/libzygisk.so.dbg"
+          tar -cf stage.tar "zygisk/build/${{ matrix.variant }}/${{ matrix.abi }}/libzygisk.so" \
+            "zygisk/build/${{ matrix.variant }}/${{ matrix.abi }}/libzygisk.so.dbg"
+      - name: Upload zygisk stage
+        uses: actions/upload-artifact@v7
+        with:
+          name: stage-zygisk-${{ matrix.abi }}-${{ matrix.variant }}
+          path: stage.tar
+          retention-days: 1
+          if-no-files-found: error
   devkey:
     name: Ephemeral Devkey
     runs-on: ubuntu-latest
@@ -254,7 +303,7 @@ jobs:
           if-no-files-found: error
   build:
     name: Package & Verify
-    needs: [common, loader, daemon, devkey]
+    needs: [common, loader, daemon, zygisk, devkey]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -313,7 +362,7 @@ jobs:
             tar -xf "$archive"
             count=$((count + 1))
           done
-          test "$count" -eq 16
+          test "$count" -eq 26
           rm -rf .ci-stage
       - name: Package module archives
         run: python3 build.py zipRelease zipDebug --no-build --skip-webui --abis arm64-v8a,armeabi-v7a,x86_64,x86,riscv64 --opt perf --split-debug-symbols

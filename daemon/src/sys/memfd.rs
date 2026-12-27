@@ -23,13 +23,13 @@ use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::{IntoRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use nix::sys::memfd::{MFdFlags, memfd_create as nix_memfd_create};
 
 pub const MFD_CLOEXEC: i32 = MFdFlags::MFD_CLOEXEC.bits() as i32;
 
-static FALLBACK_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static FALLBACK_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
 pub fn memfd_create(name: &str, flags: i32) -> io::Result<RawFd> {
     let flags = MFdFlags::from_bits_truncate(flags as libc::c_uint);

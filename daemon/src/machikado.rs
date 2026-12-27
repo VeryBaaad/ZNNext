@@ -50,7 +50,12 @@ const REQUIRED_SIGNED_FILES: [&str; 10] = [
     "uninstall.sh",
 ];
 
-const OPTIONAL_SIGNED_FILES: [&str; 2] = ["bin/znnd32", "lib/libzn_loader.so"];
+const OPTIONAL_SIGNED_FILES: [&str; 4] = [
+    "bin/znnd32",
+    "lib/libzn_loader.so",
+    "lib/libzygisk.so",
+    "lib64/libzygisk.so",
+];
 
 const UNSIGNED_ROOT_ALLOWLIST: [&str; 6] = [
     "machikado",
@@ -120,6 +125,23 @@ impl VerifiedModule {
             "lib64/libzn_loader.so"
         } else {
             "lib/libzn_loader.so"
+        };
+        self.open_verified_file(key).map(|(_, bytes)| bytes)
+    }
+
+    pub(crate) fn has_zygisk(&self, is_64: bool) -> bool {
+        self.digests.contains_key(if is_64 {
+            "lib64/libzygisk.so"
+        } else {
+            "lib/libzygisk.so"
+        })
+    }
+
+    pub(crate) fn zygisk_content(&self, is_64: bool) -> io::Result<Vec<u8>> {
+        let key = if is_64 {
+            "lib64/libzygisk.so"
+        } else {
+            "lib/libzygisk.so"
         };
         self.open_verified_file(key).map(|(_, bytes)| bytes)
     }

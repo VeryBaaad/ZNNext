@@ -49,6 +49,7 @@ struct Layout {
     arg_registers: &'static [usize],
     memfd_create: i64,
     close: i64,
+    unshare: i64,
 }
 
 const ARM64: Layout = Layout {
@@ -65,6 +66,7 @@ const ARM64: Layout = Layout {
     arg_registers: &[0, 8, 16, 24, 32, 40, 48, 56],
     memfd_create: 279,
     close: 57,
+    unshare: 97,
 };
 
 const ARM32: Layout = Layout {
@@ -81,6 +83,7 @@ const ARM32: Layout = Layout {
     arg_registers: &[0, 4, 8, 12],
     memfd_create: 385,
     close: 6,
+    unshare: 337,
 };
 
 const X86_64: Layout = Layout {
@@ -98,6 +101,7 @@ const X86_64: Layout = Layout {
     arg_registers: &[112, 104, 96, 88, 72, 64],
     memfd_create: 319,
     close: 3,
+    unshare: 272,
 };
 
 const X86: Layout = Layout {
@@ -114,6 +118,7 @@ const X86: Layout = Layout {
     arg_registers: &[],
     memfd_create: 356,
     close: 6,
+    unshare: 310,
 };
 
 const MIPS: Layout = Layout {
@@ -131,6 +136,7 @@ const MIPS: Layout = Layout {
     arg_registers: &[10 * 4, 11 * 4, 12 * 4, 13 * 4],
     memfd_create: 4000 + 354,
     close: 4000 + 6,
+    unshare: 4000 + 303,
 };
 
 const MIPS64: Layout = Layout {
@@ -148,6 +154,7 @@ const MIPS64: Layout = Layout {
     arg_registers: &[4 * 8, 5 * 8, 6 * 8, 7 * 8, 8 * 8, 9 * 8, 10 * 8, 11 * 8],
     memfd_create: 5000 + 314,
     close: 5000 + 3,
+    unshare: 5000 + 262,
 };
 
 const RISCV64: Layout = Layout {
@@ -165,6 +172,7 @@ const RISCV64: Layout = Layout {
     arg_registers: &[80, 88, 96, 104, 112, 120, 128, 136],
     memfd_create: 279,
     close: 57,
+    unshare: 97,
 };
 
 impl Arch {
@@ -218,6 +226,10 @@ impl Arch {
 
     pub fn close_number(self) -> i64 {
         self.layout().map_or(-1, |layout| layout.close)
+    }
+
+    pub fn unshare_number(self) -> i64 {
+        self.layout().map_or(-1, |layout| layout.unshare)
     }
 
     pub fn call_argument_registers(self) -> usize {

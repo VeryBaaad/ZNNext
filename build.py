@@ -16,11 +16,13 @@ import optimize
 ROOT = Path(__file__).resolve().parent
 LOADER_DIR = ROOT / "loader"
 DAEMON_DIR = ROOT / "daemon"
+ZYGISK_DIR = ROOT / "zygisk"
 MODULE_DIR = ROOT / "module"
 WEBUI_DIR = ROOT / "webui"
 
 BUILD_SCRIPT = ROOT / "build.py"
 DAEMON_MANIFEST = DAEMON_DIR / "Cargo.toml"
+ZYGISK_MANIFEST = DAEMON_DIR / "zygisk" / "Cargo.toml"
 DAEMON_LOCK = DAEMON_DIR / "Cargo.lock"
 DEVKEY_DIR = MODULE_DIR / "build" / "devkey"
 DEVKEY_MANIFEST = ROOT / ".github" / "scripts" / "mazoku-devkey" / "Cargo.toml"
@@ -83,6 +85,7 @@ RUST_TARGETS = {
 }
 VARIANTS = ("debug", "release")
 COMPONENTS = ("loader", "daemon", "webui")
+OPTIONAL_COMPONENTS = ("zygisk",)
 
 DEFAULT_CFLAGS = [
     "-Wall",
@@ -191,6 +194,7 @@ def sync_version(value):
     updates = [
         (BUILD_SCRIPT, r'(?m)^VER_NAME\s*=\s*"[^"]*"\s*$', f'VER_NAME = "{version}"'),
         (DAEMON_MANIFEST, r'(?m)^version\s*=\s*"[^"]*"\s*$', f'version = "{cargo}"'),
+        (ZYGISK_MANIFEST, r'(?m)^version\s*=\s*"[^"]*"\s*$', f'version = "{cargo}"'),
     ]
     if DAEMON_LOCK.is_file():
         updates.append(
@@ -198,6 +202,13 @@ def sync_version(value):
                 DAEMON_LOCK,
                 r'(?m)^\[\[package\]\]\nname = "daemon"\nversion = "[^"]*"',
                 f'[[package]]\nname = "daemon"\nversion = "{cargo}"',
+            )
+        )
+        updates.append(
+            (
+                DAEMON_LOCK,
+                r'(?m)^\[\[package\]\]\nname = "zygisk"\nversion = "[^"]*"',
+                f'[[package]]\nname = "zygisk"\nversion = "{cargo}"',
             )
         )
 
@@ -223,14 +234,18 @@ def daemon_manifest_version():
     return match.group(1) if match else ""
 
 
-def daemon_lock_version():
+def lock_package_version(package):
     if not DAEMON_LOCK.is_file():
         return None
     match = re.search(
-        r'(?m)^\[\[package\]\]\nname = "daemon"\nversion = "([^"]*)"',
+        rf'(?m)^\[\[package\]\]\nname = "{re.escape(package)}"\nversion = "([^"]*)"',
         DAEMON_LOCK.read_text(encoding="utf-8"),
     )
     return match.group(1) if match else ""
+
+
+def daemon_lock_version():
+    return lock_package_version("daemon")
 
 
 def verify_versions():
@@ -238,9 +253,18 @@ def verify_versions():
     problems = []
     if daemon_manifest_version() != expected:
         problems.append("daemon/Cargo.toml")
+    zygisk_match = re.search(
+        r'(?m)^version\s*=\s*"([^"]*)"',
+        ZYGISK_MANIFEST.read_text(encoding="utf-8"),
+    )
+    if not zygisk_match or zygisk_match.group(1) != expected:
+        problems.append("daemon/zygisk/Cargo.toml")
     lock_version = daemon_lock_version()
     if lock_version is not None and lock_version != expected:
         problems.append("daemon/Cargo.lock")
+    zygisk_lock_version = lock_package_version("zygisk")
+    if zygisk_lock_version is not None and zygisk_lock_version != expected:
+        problems.append("daemon/Cargo.lock (zygisk)")
     if problems:
         raise BuildError(
             f"version files are out of sync with {VER_NAME}: "
@@ -279,6 +303,10 @@ def loader_output(variant):
 
 def daemon_output(variant):
     return DAEMON_DIR / "build" / "rust" / variant
+
+
+def zygisk_output(variant):
+    return ZYGISK_DIR / "build" / variant
 
 
 def zip_name(variant):
@@ -607,13 +635,14 @@ def selected_components(configured):
     selected = [part.strip() for part in configured.split(",") if part.strip()]
     if not selected:
         raise BuildError("component list must contain at least one component")
-    unknown = [part for part in selected if part not in COMPONENTS]
+    supported = (*COMPONENTS, *OPTIONAL_COMPONENTS)
+    unknown = [part for part in selected if part not in supported]
     if unknown:
         raise BuildError(
             f"unknown component(s): {', '.join(unknown)}; "
-            f"choose from {', '.join(COMPONENTS)}"
+            f"choose from {', '.join(supported)}"
         )
-    return [part for part in COMPONENTS if part in selected]
+    return [part for part in supported if part in selected]
 
 
 def ensure_ephemeral_devkey():
@@ -659,6 +688,8 @@ def ensure_ephemeral_devkey():
 
 def build_artifacts(variant, options, state):
     components = set(selected_components(options.components))
+    if options.components is None:
+        components.add("zygisk")
     verify_versions()
     env = state["env"]
     if (
@@ -670,15 +701,24 @@ def build_artifacts(variant, options, state):
         if devkey_dir is not None:
             env["ZNN_MAZOKU_PATH"] = str((devkey_dir / "mazoku").resolve())
     jobs = options.jobs
-    if "loader" in components and "daemon" in components:
-        loader_jobs = max(1, jobs * 55 // 100)
+    native_parts = [part for part in ("loader", "zygisk", "daemon") if part in components]
+    native_count = len(native_parts)
+    if native_count > 1 and "zygisk" in components:
+        loader_jobs = max(1, jobs * 45 // 100)
+        zygisk_jobs = max(1, jobs * 20 // 100)
+        daemon_jobs = max(1, jobs - loader_jobs - zygisk_jobs)
+    elif native_count > 1:
+        loader_jobs = max(1, jobs // 2)
+        zygisk_jobs = jobs
         daemon_jobs = max(1, jobs - loader_jobs)
     else:
         loader_jobs = jobs
+        zygisk_jobs = jobs
         daemon_jobs = jobs
     abis = selected_abis(options.abis)
 
     tasks = []
+    deferred_tasks = []
     if "loader" in components:
         loader_cmd = script("loader", variant, "--jobs", loader_jobs)
         for abi in abis:
@@ -692,6 +732,24 @@ def build_artifacts(variant, options, state):
         if options.libcxx_aar:
             loader_cmd += ["--libcxx-aar", options.libcxx_aar]
         tasks.append(("loader", lambda: run(loader_cmd, env=env)))
+
+    if "zygisk" in components:
+        zygisk_cmd = script("zygisk", variant, "--jobs", zygisk_jobs)
+        for abi in abis:
+            zygisk_cmd += ["--abi", abi]
+        if options.ndk:
+            zygisk_cmd += ["--ndk", options.ndk]
+        if options.ndk_legacy:
+            zygisk_cmd += ["--ndk-legacy", options.ndk_legacy]
+        if options.libcxx_aar:
+            zygisk_cmd += ["--libcxx-aar", options.libcxx_aar]
+        zygisk_task = ("zygisk", lambda: run(zygisk_cmd, env=env))
+        # The loader and the Zygisk host share one prefab libc++ download.
+        # Running both at once would let both processes populate that cache.
+        if "loader" in components:
+            deferred_tasks.append(zygisk_task)
+        else:
+            tasks.append(zygisk_task)
 
     if "daemon" in components:
         daemon_cmd = script("daemon", variant, "--jobs", daemon_jobs)
@@ -713,6 +771,7 @@ def build_artifacts(variant, options, state):
             ("webui", lambda: run(script("webui"), env=env))
         )
     run_parallel(tasks)
+    run_parallel(deferred_tasks)
     if build_webui:
         state["webui"] = True
 
@@ -769,6 +828,7 @@ def clean():
         ROOT / "build",
         LOADER_DIR / "build",
         LOADER_DIR / ".cxx",
+        ZYGISK_DIR / "build",
         DAEMON_DIR / "build",
         DAEMON_DIR / "target",
         MODULE_DIR / "build",
@@ -1023,14 +1083,19 @@ def parse_arguments(argv):
         default=None,
         help=(
             "comma-separated components to build "
-            f"(default: all of {', '.join(COMPONENTS)})"
+            f"(default: all of {', '.join((*COMPONENTS, *OPTIONAL_COMPONENTS))})"
         ),
     )
     add_optimization_arguments(parser)
     return parser.parse_args(argv)
 
 
-def report_sizes(variants, abis):
+def report_sizes(variants, abis, components=None):
+    selected = (
+        {"loader", "daemon", "zygisk"}
+        if components is None
+        else set(components)
+    )
     lines = []
     for variant in variants:
         archive = zip_path(variant)
@@ -1041,12 +1106,15 @@ def report_sizes(variants, abis):
         )
         for abi in abis:
             loader = loader_output(variant) / abi / "libzn_loader.so"
+            zygisk = zygisk_output(variant) / abi / "libzygisk.so"
             daemon = daemon_output(variant) / abi / "znnd"
             parts = []
-            if loader.is_file():
+            if "loader" in selected and loader.is_file():
                 parts.append(f"loader {loader.stat().st_size}")
-            if daemon.is_file():
+            if "daemon" in selected and daemon.is_file():
                 parts.append(f"daemon {daemon.stat().st_size}")
+            if "zygisk" in selected and zygisk.is_file():
+                parts.append(f"zygisk {zygisk.stat().st_size}")
             if parts:
                 lines.append(f"  {abi}: {', '.join(parts)}")
     if lines:
@@ -1087,7 +1155,7 @@ def main(argv=None):
         for _, kind, _, _ in parsed
     )
     builds_abi_native = needs_build and any(
-        part in components for part in ("loader", "daemon")
+        part in components for part in ("loader", "zygisk", "daemon")
     )
     needs_symbol_ndk = options.split_debug_symbols and (
         builds_abi_native or needs_package
@@ -1103,6 +1171,12 @@ def main(argv=None):
     env[optimize.ENVIRONMENT_KEY] = settings.to_environment()
     env["ZNN_SPLIT_DEBUG_SYMBOLS"] = "1" if options.split_debug_symbols else "0"
     env["ZNN_ABIS"] = ",".join(abis)
+    package_components = (
+        [*COMPONENTS, *OPTIONAL_COMPONENTS]
+        if options.components is None
+        else components
+    )
+    env["ZNN_COMPONENTS"] = ",".join(package_components)
     if needs_modern_ndk:
         ndk = ndk_dir(options.ndk)
         env["ANDROID_NDK_HOME"] = str(ndk)
@@ -1170,6 +1244,7 @@ def main(argv=None):
     report_sizes(
         [variant for variant in VARIANTS if variant in state["packaged"]],
         abis,
+        package_components,
     )
     return 0
 

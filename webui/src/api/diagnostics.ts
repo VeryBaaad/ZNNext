@@ -21,6 +21,7 @@
 
 import { apiBinary, execJson, execText, getModuleDir, shellQuote } from "./ksu";
 import { knownAbis } from "./system";
+import { t } from "../i18n";
 
 const inlineBackends = new Set([
   "disable",
@@ -79,6 +80,10 @@ const events: [RegExp, string][] = [
     /^memfd_create failed while preparing a module library\b/,
     "Module memory file creation failed",
   ],
+  [
+    /^module \d+ left connectCompanion fd \d+ open; closing it$/,
+    "zygisk.companionFdLeak",
+  ],
   [/^hot update: refusing /, "Staged update rejected"],
   [/^hot update: cannot prepare daemon state:/, "Update state transfer failed"],
   [/^hot update: cannot start /, "Updated daemon failed to start"],
@@ -90,16 +95,22 @@ const events: [RegExp, string][] = [
 
 export async function readDiagnosticLogs(): Promise<string> {
   const raw = await execText(
-    "set -o pipefail; /system/bin/logcat -b main -d -v brief znndaemon:I '*:S' | /system/bin/tail -n 100",
+    "set -o pipefail; /system/bin/logcat -b main -d -v brief znndaemon:I ZNNextZygisk:W '*:S' | /system/bin/tail -n 100",
     15000,
   );
-  const lines = ["Recent znnd log events (redacted)"];
+  const lines = ["Recent ZNNext log events (redacted)"];
   for (const line of raw.split("\n")) {
-    const entry = /^([IWEF])\/znndaemon\s*\(\s*\d+\):\s*(.*)$/.exec(line);
+    const entry =
+      /^([IWEF])\/(?:znndaemon|ZNNextZygisk)\s*\(\s*\d+\):\s*(.*)$/.exec(line);
     if (!entry) continue;
     const event = events.find(([pattern]) => pattern.test(entry[2]));
+    const label = event?.[1];
     lines.push(
-      `[${entry[1]}] ${event?.[1] ?? "Other daemon event (details omitted)"}`,
+      `[${entry[1]}] ${
+        label === "zygisk.companionFdLeak"
+          ? t(label)
+          : (label ?? "Other daemon event (details omitted)")
+      }`,
     );
   }
   if (lines.length === 1) lines.push("No recent entries.");

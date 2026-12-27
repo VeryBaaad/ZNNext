@@ -31,6 +31,8 @@ void setActive(bool value);
 int registerModule(const void* module);
 
 const ZygiskNextRuntime* runtime();
+bool atforkRemovable();
+bool removeAtfork();
 
 // child, after selinux setcontext
 void deliverAppSpecialized(const char* pkg_name, const char* se_info);

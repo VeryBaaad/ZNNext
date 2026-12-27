@@ -44,10 +44,12 @@ import { getDaemonStatus, type DaemonStatus } from "../api/daemon";
 import { isKsuAvailable } from "../api/ksu";
 import {
   getModules,
+  getZygiskModules,
   reloadDeclaration as reloadDeclarationApi,
   setDeclarationEnabled as setDeclarationEnabledApi,
   setModuleEnabled as setModuleEnabledApi,
   type ZnnModule,
+  type ZygiskModulesReport,
 } from "../api/modules";
 import { getSystemInfo, type SystemInfo } from "../api/system";
 
@@ -55,6 +57,7 @@ const DATA_SECTIONS = [
   "status",
   "system",
   "modules",
+  "zygiskModules",
   "config",
   "plugins",
 ] as const;
@@ -65,6 +68,7 @@ interface SectionData {
   status: DaemonStatus;
   system: SystemInfo;
   modules: ZnnModule[];
+  zygiskModules: ZygiskModulesReport;
   config: HookConfig;
   plugins: HookPlugin[];
 }
@@ -81,6 +85,7 @@ const readers: {
   status: getDaemonStatus,
   system: getSystemInfo,
   modules: getModules,
+  zygiskModules: getZygiskModules,
   config: getHookConfig,
   plugins: getPlugins,
 };
@@ -90,6 +95,7 @@ export interface AppData {
   status: Ref<DaemonStatus | null>;
   system: Ref<SystemInfo | null>;
   modules: Ref<ZnnModule[] | null>;
+  zygiskModules: Ref<ZygiskModulesReport | null>;
   config: Ref<HookConfig | null>;
   plugins: Ref<HookPlugin[] | null>;
   pluginReleases: Ref<Record<string, PluginRelease>>;
@@ -122,6 +128,7 @@ export function useAppData(): AppData {
   const status = ref<DaemonStatus | null>(null);
   const system = ref<SystemInfo | null>(null);
   const modules = ref<ZnnModule[] | null>(null);
+  const zygiskModules = ref<ZygiskModulesReport | null>(null);
   const config = ref<HookConfig | null>(null);
   const plugins = ref<HookPlugin[] | null>(null);
   const pluginReleases = ref<Record<string, PluginRelease>>({});
@@ -132,6 +139,7 @@ export function useAppData(): AppData {
     status,
     system,
     modules,
+    zygiskModules,
     config,
     plugins,
   };
@@ -144,6 +152,7 @@ export function useAppData(): AppData {
     status: { ...initialState },
     system: { ...initialState },
     modules: { ...initialState },
+    zygiskModules: { ...initialState },
     config: { ...initialState },
     plugins: { ...initialState },
   });
@@ -280,9 +289,10 @@ export function useAppData(): AppData {
     });
     configWrite = update.catch(() => {});
     await update;
-    if (kind === "mode") {
-      await requests.get("status");
-      await retrySection("status");
+    if (kind === "mode" || kind === "builtin-zygisk") {
+      const section = kind === "mode" ? "status" : "zygiskModules";
+      await requests.get(section);
+      await retrySection(section);
     }
   }
 
@@ -315,6 +325,7 @@ export function useAppData(): AppData {
     status,
     system,
     modules,
+    zygiskModules,
     config,
     plugins,
     pluginReleases,

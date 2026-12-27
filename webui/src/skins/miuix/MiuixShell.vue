@@ -32,10 +32,9 @@ import { onBeforeUnmount, watch } from "vue";
 
 import type { HookConfig } from "../../api/config";
 import type { DaemonStatus } from "../../api/daemon";
-import type { ZnnModule } from "../../api/modules";
+import type { ZnnModule, ZygiskModule } from "../../api/modules";
 import type { SystemInfo } from "../../api/system";
 import RefreshSection from "../../components/RefreshSection.vue";
-import PluginsCard from "../../components/PluginsCard.vue";
 import { materialSeed, materialSpec } from "../../color/material-color";
 import { themeScheme } from "../../theme";
 import MiuixAppBar from "./MiuixAppBar.vue";
@@ -45,6 +44,7 @@ import MiuixFooter from "./MiuixFooter.vue";
 import MiuixInfoCard from "./MiuixInfoCard.vue";
 import MiuixLargeTitle from "./MiuixLargeTitle.vue";
 import MiuixModulesCard from "./MiuixModulesCard.vue";
+import MiuixPluginsCard from "./MiuixPluginsCard.vue";
 import MiuixStatusCard from "./MiuixStatusCard.vue";
 import { applyMiuixMonet, clearMiuixMonet, miuixMonetEnabled } from "./monet";
 
@@ -54,6 +54,7 @@ const props = defineProps<{
   status: DaemonStatus | null;
   system: SystemInfo | null;
   modules: ZnnModule[] | null;
+  zygiskModules: ZygiskModule[] | null;
   config: HookConfig | null;
 }>();
 
@@ -109,10 +110,19 @@ onBeforeUnmount(clearMiuixMonet);
             <MiuixConfigCard v-if="props.config" :config="props.config" />
           </RefreshSection>
           <RefreshSection section="plugins">
-            <PluginsCard />
+            <MiuixPluginsCard />
           </RefreshSection>
           <RefreshSection section="modules">
-            <MiuixModulesCard v-if="props.modules" :modules="props.modules" />
+            <MiuixModulesCard
+              v-if="props.modules?.length"
+              :modules="props.modules"
+            />
+          </RefreshSection>
+          <RefreshSection section="zygiskModules">
+            <MiuixModulesCard
+              v-if="props.zygiskModules?.length"
+              :modules="props.zygiskModules"
+            />
           </RefreshSection>
         </template>
         <MiuixEmptyCard v-else />

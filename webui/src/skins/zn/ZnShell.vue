@@ -26,16 +26,16 @@ import { computed } from "vue";
 
 import type { HookConfig } from "../../api/config";
 import type { DaemonStatus } from "../../api/daemon";
-import type { ZnnModule } from "../../api/modules";
+import type { ZnnModule, ZygiskModule } from "../../api/modules";
 import type { SystemInfo } from "../../api/system";
 import RefreshSection from "../../components/RefreshSection.vue";
-import PluginsCard from "../../components/PluginsCard.vue";
 import { t } from "../../i18n";
 import ZnAlert from "./ZnAlert.vue";
 import ZnConfigCard from "./ZnConfigCard.vue";
 import ZnEmptyCard from "./ZnEmptyCard.vue";
 import ZnFooter from "./ZnFooter.vue";
 import ZnInfoCard from "./ZnInfoCard.vue";
+import ZnPluginsCard from "./ZnPluginsCard.vue";
 import ZnStatusCard from "./ZnStatusCard.vue";
 import ZnTopBar from "./ZnTopBar.vue";
 
@@ -45,6 +45,7 @@ const props = defineProps<{
   status: DaemonStatus | null;
   system: SystemInfo | null;
   modules: ZnnModule[] | null;
+  zygiskModules: ZygiskModule[] | null;
   config: HookConfig | null;
 }>();
 
@@ -78,6 +79,7 @@ const failureRecordCount = computed(() =>
           :status="props.status"
           :root="props.system?.root ?? null"
           :modules="props.modules"
+          :zygisk-modules="props.zygiskModules"
           :refreshing="props.loading"
         />
 
@@ -85,7 +87,7 @@ const failureRecordCount = computed(() =>
           <ZnConfigCard v-if="props.config" :config="props.config" />
         </RefreshSection>
         <RefreshSection section="plugins">
-          <PluginsCard />
+          <ZnPluginsCard />
         </RefreshSection>
       </template>
 

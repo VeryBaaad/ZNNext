@@ -53,6 +53,33 @@ const MAX_PENDING_DIRECT: usize = 16;
 const DIRECT_ACCEPT_BUDGET: usize = 8;
 const MAX_PENDING_PER_PID: usize = 2;
 const MAX_SPEC_BYTES: usize = 8192;
+const STATE_FD_INDEX: u32 = u32::MAX;
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum CompanionKind {
+    ZygiskNext,
+    Zygisk,
+}
+
+enum CompanionHandler<'a> {
+    ZygiskNext(sys::dlfcn::Companion<'a>),
+    Zygisk(sys::dlfcn::ZygiskCompanion<'a>),
+}
+
+impl CompanionHandler<'_> {
+    fn notify_loaded(&self) {
+        if let CompanionHandler::ZygiskNext(companion) = self {
+            companion.notify_loaded();
+        }
+    }
+
+    fn notify_connected(&self, fd: RawFd) {
+        match self {
+            CompanionHandler::ZygiskNext(companion) => companion.notify_connected(fd),
+            CompanionHandler::Zygisk(companion) => companion.notify_connected(fd),
+        }
+    }
+}
 
 struct PendingDirect {
     stream: UnixStream,
@@ -70,9 +97,11 @@ struct CompanionSpec {
     nonce: u32,
     index: u32,
     token: [u8; 16],
+    kind: CompanionKind,
 }
 
 impl Daemon {
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_companion(
         &mut self,
         target_pid: Pid,
@@ -81,6 +110,7 @@ impl Daemon {
         nonce: u32,
         index: u32,
         token: [u8; 16],
+        kind: CompanionKind,
     ) {
         let target_start_ticks = procfs::start_time_ticks(target_pid);
         let helper32 = (cfg!(target_pointer_width = "64") && !is_64)
@@ -110,6 +140,7 @@ impl Daemon {
                         nonce,
                         index,
                         token,
+                        kind,
                     };
                     let Ok(payload) = serde_json::to_vec(&spec) else {
                         sys::process::exit_now(1);
@@ -128,7 +159,15 @@ impl Daemon {
                     sys::process::exit_now(1);
                 }
                 sys::fs::close_fds_from(3);
-                run_helper(target_pid, target_start_ticks, library, nonce, index, token)
+                run_helper(
+                    target_pid,
+                    target_start_ticks,
+                    library,
+                    nonce,
+                    index,
+                    token,
+                    kind,
+                )
             }
             Ok(Forked::Parent(pid)) => {
                 logi!("companion for {library} (module {index}) started as pid {pid}");
@@ -160,6 +199,7 @@ pub fn run_from_stdin() -> ! {
         spec.nonce,
         spec.index,
         spec.token,
+        spec.kind,
     )
 }
 
@@ -259,7 +299,7 @@ fn connect_channel(
     direct: Option<&UnixListener>,
     pending_direct: &mut Vec<PendingDirect>,
     token: &[u8; 16],
-    companion: &sys::dlfcn::Companion<'_>,
+    companion: &CompanionHandler<'_>,
 ) -> Option<UnixStream> {
     let name = plan::channel_name(nonce, index);
     let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -420,7 +460,7 @@ fn accept_direct(
 fn advance_pending_direct(
     pending: &mut Vec<PendingDirect>,
     token: &[u8; 16],
-    companion: &sys::dlfcn::Companion<'_>,
+    companion: &CompanionHandler<'_>,
 ) {
     let now = Instant::now();
     let mut remaining = Vec::with_capacity(pending.len());
@@ -458,9 +498,9 @@ fn advance_pending_direct(
     *pending = remaining;
 }
 
-fn memfd_from_file(path: &str) -> Option<RawFd> {
+fn memfd_from_file(path: &str, name: &str) -> Option<RawFd> {
     let contents = page::pad(&procfs::read_file(Path::new(path))?);
-    let descriptor = sys::memfd::memfd_create("znn-companion", sys::memfd::MFD_CLOEXEC).ok()?;
+    let descriptor = sys::memfd::memfd_create(name, sys::memfd::MFD_CLOEXEC).ok()?;
     if sys::fs::write_all(descriptor, &contents).is_err()
         || sys::fs::lseek_start(descriptor).is_err()
     {
@@ -477,14 +517,20 @@ fn run_helper(
     nonce: u32,
     index: u32,
     token: [u8; 16],
+    kind: CompanionKind,
 ) -> ! {
     sys::process::set_process_name("znn-companion");
     sys::signal::reset_to_default(sys::signal::SIGCHLD);
     sys::signal::reset_to_default(sys::signal::SIGHUP);
     sys::signal::reset_to_default(sys::signal::SIGTERM);
 
+    let memfd_name = if kind == CompanionKind::Zygisk {
+        "jit-cache"
+    } else {
+        "znn-companion"
+    };
     let from_memfd = || {
-        let descriptor = memfd_from_file(library)?;
+        let descriptor = memfd_from_file(library, memfd_name)?;
         sys::dlfcn::Library::open_from_fd(library, descriptor)
     };
     let module = if page::size() > 4096 {
@@ -499,9 +545,21 @@ fn run_helper(
         );
         sys::process::exit_now(1);
     };
-    let Some(companion) = module.companion() else {
-        loge!("companion: {library} does not export zn_companion_module");
-        sys::process::exit_now(1);
+    let companion = match kind {
+        CompanionKind::ZygiskNext => match module.companion() {
+            Some(companion) => CompanionHandler::ZygiskNext(companion),
+            None => {
+                loge!("companion: {library} does not export zn_companion_module");
+                sys::process::exit_now(1);
+            }
+        },
+        CompanionKind::Zygisk => match module.zygisk_companion() {
+            Some(companion) => CompanionHandler::Zygisk(companion),
+            None => {
+                loge!("companion: {library} does not export zygisk_companion_entry");
+                sys::process::exit_now(1);
+            }
+        },
     };
 
     logi!("companion: serving {library}");
@@ -510,17 +568,21 @@ fn run_helper(
     companion.notify_loaded();
 
     let mut pending_direct: Vec<PendingDirect> = Vec::new();
-    let mut channel = connect_channel(
-        target_pid,
-        target_uid,
-        target_start_ticks,
-        nonce,
-        index,
-        direct.as_ref(),
-        &mut pending_direct,
-        &token,
-        &companion,
-    );
+    let mut channel = if kind == CompanionKind::Zygisk {
+        None
+    } else {
+        connect_channel(
+            target_pid,
+            target_uid,
+            target_start_ticks,
+            nonce,
+            index,
+            direct.as_ref(),
+            &mut pending_direct,
+            &token,
+            &companion,
+        )
+    };
     let nonce_sent = channel
         .as_mut()
         .is_some_and(|stream| stream.write_all(&nonce.to_ne_bytes()).is_ok());
@@ -637,6 +699,146 @@ fn run_helper(
         }
     }
     sys::process::exit_now(0)
+}
+
+fn run_directory_helper(
+    target_pid: Pid,
+    target_start_ticks: Option<u64>,
+    nonce: u32,
+    token: [u8; 16],
+    directories: Vec<(u32, String)>,
+    state_fd: Option<RawFd>,
+) -> ! {
+    sys::process::set_process_name("znn-zdird");
+    sys::signal::reset_to_default(sys::signal::SIGCHLD);
+    sys::signal::reset_to_default(sys::signal::SIGHUP);
+    sys::signal::reset_to_default(sys::signal::SIGTERM);
+
+    let name = plan::directory_channel_name(nonce);
+    let address = match SocketAddr::from_abstract_name(name.as_bytes()) {
+        Ok(address) => address,
+        Err(error) => {
+            loge!("module dir helper: cannot form address: {error}");
+            sys::process::exit_now(1);
+        }
+    };
+    let listener = match UnixListener::bind_addr(&address) {
+        Ok(listener) => listener,
+        Err(error) => {
+            loge!("module dir helper: cannot listen on {name}: {error}");
+            sys::process::exit_now(1);
+        }
+    };
+    if let Err(error) = listener.set_nonblocking(true) {
+        loge!("module dir helper: cannot make {name} nonblocking: {error}");
+        sys::process::exit_now(1);
+    }
+
+    let target_uid = read_process_uid(target_pid);
+    let mut request = [0u8; 20];
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let Ok((peer_pid, peer_uid)) = sys::socket::peer_credentials(stream.as_raw_fd())
+                else {
+                    continue;
+                };
+                if !peer_authorized_for_direct(peer_pid, peer_uid, target_pid, target_uid) {
+                    continue;
+                }
+                if stream
+                    .set_read_timeout(Some(Duration::from_millis(500)))
+                    .is_err()
+                {
+                    continue;
+                }
+                if stream.read_exact(&mut request).is_err() {
+                    continue;
+                }
+                let proof: [u8; 16] = request[..16].try_into().unwrap();
+                if !tokens_equal(&proof, &token) {
+                    continue;
+                }
+                let index = u32::from_ne_bytes(request[16..20].try_into().unwrap());
+                if index == STATE_FD_INDEX
+                    && let Some(state_fd) = state_fd
+                {
+                    let payload = [0u8];
+                    if let Err(error) =
+                        sys::socket::send_with_fd(stream.as_raw_fd(), &payload, state_fd)
+                    {
+                        loge!("module dir helper: cannot send deny state: {error}");
+                    }
+                    continue;
+                }
+                let Some(directory) = directories
+                    .iter()
+                    .find(|(module, _)| *module == index)
+                    .map(|(_, path)| path.clone())
+                else {
+                    continue;
+                };
+                let Ok(file) = fs::File::open(&directory) else {
+                    continue;
+                };
+                let payload = [0u8];
+                if let Err(error) =
+                    sys::socket::send_with_fd(stream.as_raw_fd(), &payload, file.as_raw_fd())
+                {
+                    loge!("module dir helper: cannot send {directory}: {error}");
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if !procfs::same_process(target_pid, target_start_ticks) {
+                    sys::process::exit_now(0);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                loge!("module dir helper: accept failed: {error}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+impl Daemon {
+    pub fn spawn_zygisk_directory_helper(
+        &mut self,
+        target_pid: Pid,
+        nonce: u32,
+        token: [u8; 16],
+        directories: Vec<(u32, String)>,
+        state_fd: Option<RawFd>,
+    ) {
+        if directories.is_empty() && state_fd.is_none() {
+            return;
+        }
+        let target_start_ticks = procfs::start_time_ticks(target_pid);
+        match sys::process::fork() {
+            Ok(Forked::Child) => {
+                sys::signal::clear_wake_fd();
+                sys::signal::reset_to_default(sys::signal::SIGCHLD);
+                sys::signal::reset_to_default(sys::signal::SIGHUP);
+                sys::signal::reset_to_default(sys::signal::SIGTERM);
+                self.drop_daemon_fds_in_child();
+                sys::fs::close_fds_from_except(3, state_fd);
+                run_directory_helper(
+                    target_pid,
+                    target_start_ticks,
+                    nonce,
+                    token,
+                    directories,
+                    state_fd,
+                )
+            }
+            Ok(Forked::Parent(pid)) => {
+                logi!("Zygisk module directory helper started as pid {pid}");
+            }
+            Err(error) => loge!("Zygisk module directory helper: cannot fork: {error}"),
+        }
+    }
 }
 
 #[cfg(test)]

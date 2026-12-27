@@ -89,7 +89,7 @@ static_assert(sizeof(znn::ipc::PlanString) == 8);
 static_assert(alignof(znn::ipc::PlanString) == 4);
 static_assert(sizeof(znn::ipc::PlanModule) == 20);
 static_assert(alignof(znn::ipc::PlanModule) == 4);
-static_assert(sizeof(znn::ipc::Plan) == 108);
+static_assert(sizeof(znn::ipc::Plan) == 112);
 static_assert(alignof(znn::ipc::Plan) == 4);
 static_assert(sizeof(znn::hook::backend::PltTarget::inode) == 8);
 static_assert(sizeof(znn::hook::backend::PltTarget::file_offset) == 8);
@@ -111,15 +111,15 @@ static_assert(std::is_same_v<decltype(znn::hook::backend::HostServices::
                                           check_arm64_relocated_bti_safety),
                              bool (*)(uintptr_t, size_t)>);
 
-// --- Test 0: Production Plan v6 and Backend HostServices wire layouts ---
+// --- Test 0: Production Plan v8 and Backend HostServices wire layouts ---
 void testProductionPlanAndBackendAbi() {
   using znn::ipc::Plan;
   using znn::ipc::PlanModule;
   using znn::ipc::PlanString;
 
   EXPECT_EQ(znn::ipc::kPlanMagic, 0x5A4E4E31u);
-  EXPECT_EQ(znn::ipc::kPlanVersion, 6u);
-  EXPECT_EQ(znn::ipc::kPlanHeaderSize, 108u);
+  EXPECT_EQ(znn::ipc::kPlanVersion, 8u);
+  EXPECT_EQ(znn::ipc::kPlanHeaderSize, 112u);
   EXPECT_EQ(znn::ipc::kPlanModuleSize, 20u);
   EXPECT_EQ(znn::ipc::kCompanionTokenBytes, 16u);
 
@@ -130,6 +130,8 @@ void testProductionPlanAndBackendAbi() {
   EXPECT_EQ(offsetof(PlanModule, flags), 4u);
   EXPECT_EQ(offsetof(PlanModule, index), 8u);
   EXPECT_EQ(offsetof(PlanModule, path), 12u);
+  EXPECT_EQ(znn::ipc::kPlanModuleCompanion, 1u);
+  EXPECT_EQ(znn::ipc::kPlanModuleZygisk, 2u);
 
   EXPECT_EQ(offsetof(Plan, magic), 0u);
   EXPECT_EQ(offsetof(Plan, version), 4u);
@@ -138,17 +140,18 @@ void testProductionPlanAndBackendAbi() {
   EXPECT_EQ(offsetof(Plan, nonce), 16u);
   EXPECT_EQ(offsetof(Plan, token), 20u);
   EXPECT_EQ(offsetof(Plan, loader_fd), 36u);
-  EXPECT_EQ(offsetof(Plan, inline_fd), 40u);
-  EXPECT_EQ(offsetof(Plan, inline_fallback_fd), 44u);
-  EXPECT_EQ(offsetof(Plan, plt_fd), 48u);
-  EXPECT_EQ(offsetof(Plan, plt_fallback_fd), 52u);
-  EXPECT_EQ(offsetof(Plan, inline_engine), 56u);
-  EXPECT_EQ(offsetof(Plan, inline_fallback_engine), 64u);
-  EXPECT_EQ(offsetof(Plan, plt_engine), 72u);
-  EXPECT_EQ(offsetof(Plan, plt_fallback_engine), 80u);
-  EXPECT_EQ(offsetof(Plan, debugdata), 88u);
-  EXPECT_EQ(offsetof(Plan, linker), 96u);
-  EXPECT_EQ(offsetof(Plan, options), 104u);
+  EXPECT_EQ(offsetof(Plan, zygisk_fd), 40u);
+  EXPECT_EQ(offsetof(Plan, inline_fd), 44u);
+  EXPECT_EQ(offsetof(Plan, inline_fallback_fd), 48u);
+  EXPECT_EQ(offsetof(Plan, plt_fd), 52u);
+  EXPECT_EQ(offsetof(Plan, plt_fallback_fd), 56u);
+  EXPECT_EQ(offsetof(Plan, inline_engine), 60u);
+  EXPECT_EQ(offsetof(Plan, inline_fallback_engine), 68u);
+  EXPECT_EQ(offsetof(Plan, plt_engine), 76u);
+  EXPECT_EQ(offsetof(Plan, plt_fallback_engine), 84u);
+  EXPECT_EQ(offsetof(Plan, debugdata), 92u);
+  EXPECT_EQ(offsetof(Plan, linker), 100u);
+  EXPECT_EQ(offsetof(Plan, options), 108u);
 
   EXPECT_EQ(znn::hook::backend::kBackendAbiVersion, 4u);
   EXPECT_EQ(static_cast<uint32_t>(znn::hook::backend::kCapSupportsUnhook), 1u);

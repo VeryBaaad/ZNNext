@@ -170,7 +170,7 @@ void logOpenError(const char* name, const yukilinker_c_error& error) {
 }  // namespace
 
 extern "C" __attribute__((visibility("default"))) void* znn_yukilinker_open(
-    int fd, const char* origin) {
+    int fd, const char* origin, int file_backed) {
   if (fd < 0 || !origin || !ensureRuntime()) return nullptr;
   auto* state = new (std::nothrow) YukiHandle();
   if (!state) return nullptr;
@@ -178,6 +178,7 @@ extern "C" __attribute__((visibility("default"))) void* znn_yukilinker_open(
   options.size = sizeof(options);
   options.backend = YUKILINKER_C_BACKEND_PRIVATE;
   options.flags = RTLD_NOW | RTLD_LOCAL;
+  options.file_backed = file_backed ? 1U : 0U;
   options.namespace_scope = system_namespace;
   options.origin = origin;
   options.force_load = 1;
@@ -225,4 +226,36 @@ znn_yukilinker_prepare_fork() {
 extern "C" __attribute__((visibility("default"))) void
 znn_yukilinker_after_fork(int child) {
   if (runtime) yukilinker_c_after_fork(runtime, child != 0);
+}
+
+extern "C" __attribute__((visibility("default"))) int
+znn_yukilinker_shutdown() {
+  std::lock_guard<std::mutex> lock(runtime_mutex);
+  if (!runtime) return 1;
+
+  yukilinker_c_runtime_stats stats{};
+  const bool stats_valid =
+      yukilinker_c_query_stats(runtime, &stats) == YUKILINKER_C_OK;
+  bool namespace_gone = false;
+  if (system_namespace) {
+    const uint32_t namespace_result =
+        yukilinker_c_namespace_destroy(runtime, system_namespace);
+    if (namespace_result == YUKILINKER_C_OK) {
+      system_namespace = nullptr;
+      namespace_gone = true;
+    } else if (!stats_valid || stats.images != 0 || stats.handles != 0) {
+      return 0;
+    }
+  }
+
+  yukilinker_c_error_detail error{};
+  if (!yukilinker_c_try_shutdown(runtime, &error)) return 0;
+  if (!yukilinker_c_runtime_destroy(runtime)) return 0;
+  // If the namespace could not be destroyed even though no images or handles
+  // remain, retire the runtime anyway. Its caller stubs, atfork handlers, keys,
+  // and process-exit entries are the sources of runtime residue; leaving the
+  // namespace object behind is preferable to keeping the runtime active.
+  if (!namespace_gone) system_namespace = nullptr;
+  runtime = nullptr;
+  return 1;
 }

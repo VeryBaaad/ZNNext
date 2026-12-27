@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
 const modelUrl = new URL('../src/api/plugin-model.ts', import.meta.url).href;
-const { parsePlugins, parsePluginRelease, pluginLibraryUrl, pluginOptionLabel } = await import(modelUrl);
+const { isCurlMissing, parsePlugins, parsePluginRelease, pluginLibraryUrl, pluginOptionLabel } = await import(modelUrl);
 const dobby = { id: 'dobby', kind: 'inline', abi: 'arm64-v8a', lib: 'libinline_dobby.so', name: 'Dobby', license: 'Apache License 2.0', versionCode: 24, repository: 'https://example.org/plugin_dobby.git', updateUrl: 'https://example.org/dobby.json' };
 const release = { version: '25', versionCode: 25, libUrl: {
   'arm64-v8a': { inline: 'https://example.org/libinline_dobby-arm64-v8a.so' },
@@ -37,6 +37,13 @@ async function installerClient() {
   const javascript = stripTypeScriptTypes(source, { mode: 'strip' });
   return import(`data:text/javascript;base64,${Buffer.from(javascript).toString('base64')}`);
 }
+
+test('plugin failures only report missing curl when the bridge prints the marker', () => {
+  const command = 'command -v curl || { echo ZNN_CURL_MISSING >&2; exit 127; }';
+  assert.equal(isCurlMissing(new Error(`command timed out: ${command}`)), false);
+  assert.equal(isCurlMissing(new Error(`command failed: ${command}\ninstallation failed`)), false);
+  assert.equal(isCurlMissing(new Error(`command failed: ${command}\nZNN_CURL_MISSING\n`)), true);
+});
 
 test('plugin metadata validates filenames and update URLs; labels use the target ABI', () => {
   const otherAbi = { ...dobby, abi: 'armeabi-v7a', name: 'Dobby 32' };

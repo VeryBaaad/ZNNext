@@ -34,7 +34,11 @@ export interface HookPlugin {
 export const CURL_MISSING_MARKER = "ZNN_CURL_MISSING";
 
 export function isCurlMissing(error: unknown): boolean {
-  return error instanceof Error && error.message.includes(CURL_MISSING_MARKER);
+  // The bridge includes the command itself, which also contains the marker.
+  return (
+    error instanceof Error &&
+    error.message.split(/\r?\n/).includes(CURL_MISSING_MARKER)
+  );
 }
 
 export interface PluginRelease {

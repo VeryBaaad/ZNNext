@@ -30,15 +30,21 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <mutex>
 
 #include "hook/engine.h"
 #include "hyos/hooks.h"
 #include "hyos/state.h"
 #include "log.h"
+#include "utils/atfork_handlers.h"
 
 namespace znn::hyos {
 namespace {
+
+char g_atfork_cookie = 0;
+std::atomic<bool> g_atfork_owned{false};
+std::atomic<bool> g_atfork_registered{false};
 
 std::mutex& registerMutex() {
   static auto* m = new std::mutex();
@@ -217,8 +223,11 @@ int registerModule(const void* module) {
       std::call_once(*atfork_once, [&]() {
         (void)registerMutex();
         s.spawner_pid.store(getpid(), std::memory_order_release);
-        pthread_atfork(runtimeAtforkPrepare, runtimeAtforkParent,
-                       runtimeAtforkChild);
+        const bool owned =
+            atfork::registerHandlers(runtimeAtforkPrepare, runtimeAtforkParent,
+                                     runtimeAtforkChild, &g_atfork_cookie);
+        g_atfork_owned.store(owned, std::memory_order_relaxed);
+        g_atfork_registered.store(true, std::memory_order_release);
       });
       installHooks();
     }
@@ -233,5 +242,18 @@ int registerModule(const void* module) {
 }
 
 const ZygiskNextRuntime* runtime() { return &kRuntime; }
+
+bool atforkRemovable() {
+  return !g_atfork_registered.load(std::memory_order_acquire) ||
+         g_atfork_owned.load(std::memory_order_relaxed);
+}
+
+bool removeAtfork() {
+  if (!g_atfork_registered.load(std::memory_order_acquire)) return true;
+  if (!g_atfork_owned.load(std::memory_order_relaxed)) return false;
+  atfork::unregisterHandlers(&g_atfork_cookie);
+  g_atfork_registered.store(false, std::memory_order_release);
+  return true;
+}
 
 }  // namespace znn::hyos

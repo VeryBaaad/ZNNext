@@ -89,9 +89,9 @@ bool parsePlan(const void* raw, Plan& out) {
 
   out = Plan();
   bool committed = false;
-  const int header_fds[5] = {header.loader_fd, header.inline_fd,
-                             header.inline_fallback_fd, header.plt_fd,
-                             header.plt_fallback_fd};
+  const int header_fds[6] = {header.loader_fd, header.zygisk_fd,
+                             header.inline_fd, header.inline_fallback_fd,
+                             header.plt_fd,    header.plt_fallback_fd};
   struct RawFdCleanup {
     const int* plugin_entries;
     const ipc::PlanModule* entries;
@@ -101,6 +101,7 @@ bool parsePlan(const void* raw, Plan& out) {
     ~RawFdCleanup() noexcept {
       if (!*done) {
         target->inline_fd = -1;
+        target->zygisk_fd = -1;
         target->inline_fallback_fd = -1;
         target->plt_fd = -1;
         target->plt_fallback_fd = -1;
@@ -109,7 +110,7 @@ bool parsePlan(const void* raw, Plan& out) {
         }
         target->modules.clear();
 
-        int seen[5 + ipc::kPlanMaxModules]{};
+        int seen[6 + ipc::kPlanMaxModules]{};
         size_t seen_count = 0;
         auto closeUnique = [&](int fd) {
           if (fd < 0) return;
@@ -119,7 +120,7 @@ bool parsePlan(const void* raw, Plan& out) {
           seen[seen_count++] = fd;
           close(fd);
         };
-        for (size_t i = 0; i < 5; ++i) {
+        for (size_t i = 0; i < 6; ++i) {
           closeUnique(plugin_entries[i]);
         }
         for (uint32_t i = 0; i < count; ++i) {
@@ -129,7 +130,7 @@ bool parsePlan(const void* raw, Plan& out) {
     }
   } fd_guard{header_fds, mods, header.module_count, &out, &committed};
 
-  int unique_fds[5 + ipc::kPlanMaxModules]{};
+  int unique_fds[6 + ipc::kPlanMaxModules]{};
   size_t unique_count = 0;
   auto trackUniqueFd = [&](int fd) -> bool {
     if (fd < 0) return true;
@@ -139,7 +140,7 @@ bool parsePlan(const void* raw, Plan& out) {
     unique_fds[unique_count++] = fd;
     return true;
   };
-  for (size_t i = 0; i < 5; ++i) {
+  for (size_t i = 0; i < 6; ++i) {
     if (!trackUniqueFd(header_fds[i])) {
       LOGE("boot plan: header duplicates descriptor %d", header_fds[i]);
       return false;
@@ -147,11 +148,14 @@ bool parsePlan(const void* raw, Plan& out) {
   }
 
   out.nonce = header.nonce;
-  if ((header.options & ~ipc::kPlanAllowInlineChain) != 0) {
+  if ((header.options & ~(ipc::kPlanAllowInlineChain | ipc::kPlanBuiltinZygisk |
+                          ipc::kPlanAnonymousMemory)) != 0) {
     LOGE("boot plan: unsupported options %#x", header.options);
     return false;
   }
   out.allow_inline_chain = (header.options & ipc::kPlanAllowInlineChain) != 0;
+  out.anonymous_memory = (header.options & ipc::kPlanAnonymousMemory) != 0;
+  out.zygisk_fd = header.zygisk_fd;
   memcpy(out.token, header.token, sizeof(out.token));
   out.inline_fd = header.inline_fd;
   out.inline_fallback_fd = header.inline_fallback_fd;
@@ -174,6 +178,7 @@ bool parsePlan(const void* raw, Plan& out) {
     PlanModule m;
     m.fd = mods[i].fd;
     m.companion = (mods[i].flags & ipc::kPlanModuleCompanion) != 0;
+    m.zygisk = (mods[i].flags & ipc::kPlanModuleZygisk) != 0;
     m.index = mods[i].index;
     if (m.fd < 0) {
       LOGE("boot plan: module %u has no library descriptor", i);

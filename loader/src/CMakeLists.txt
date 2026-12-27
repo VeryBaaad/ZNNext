@@ -4,7 +4,7 @@ project(zn_loader)
 set(ZNN_LEGACY_ABIS armeabi mips mips64)
 if (ANDROID_ABI IN_LIST ZNN_LEGACY_ABIS)
     set(ZNN_LEGACY ON)
-    set(CMAKE_CXX_STANDARD 14)
+    set(CMAKE_CXX_STANDARD 17)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-c++1z-extensions>)
 else ()
     set(ZNN_LEGACY OFF)
@@ -20,6 +20,9 @@ endif ()
 
 set(ZNN_PLUGIN_SUPPORT_SOURCES
     process/self.cpp
+    process/code_cleanup.cpp
+    process/deny.cpp
+    process/mount_deny.cpp
     process/maps.cpp
     process/dup_maps.cpp
     process/bti.cpp
@@ -50,6 +53,8 @@ add_library(elfutil STATIC
     utils/elf_util.cpp
     utils/elf_maps.cpp
     utils/elf_zip.cpp
+    utils/elf_nodelete.cpp
+    utils/atexit_scrub.cpp
     utils/elf_compat.cpp
     utils/elf_runtime.cpp
     utils/elf_symbols.cpp
@@ -70,11 +75,14 @@ endif ()
 
 set(ZNN_LOADER_SOURCES
     entry.cpp
+    utils/cxx_cleanup.cpp
+    utils/atfork_handlers.cpp
     config/hooks.cpp
     config/debugdata.cpp
     utils/dlext.cpp
     hook/engine.cpp
     hook/inline.cpp
+    hook/plugin_atfork.cpp
     hook/plt.cpp
     api/hook.cpp
     api/symbols.cpp
@@ -88,6 +96,8 @@ set(ZNN_LOADER_SOURCES
     module/plan.cpp
     module/linker.cpp
     module/loader.cpp
+    zygisk/bridge.cpp
+    zygisk/native_trampoline.cpp
 )
 
 add_library(zn_loader SHARED ${ZNN_LOADER_SOURCES})
@@ -122,6 +132,7 @@ endif ()
 target_include_directories(zn_loader PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../zygisk/include
 )
 
 target_link_libraries(zn_loader PRIVATE elfutil ${ZNN_COMMON_RUNTIME_LIBS})
@@ -133,7 +144,8 @@ if (NOT (ANDROID_ABI STREQUAL "mips" OR ANDROID_ABI STREQUAL "mips64"))
     )
 endif ()
 target_link_options(zn_loader PRIVATE
-    -Wl,-z,nodelete
+    -Wl,--wrap=__cxa_atexit
+    -Wl,--wrap=pthread_key_create
     -Wl,--exclude-libs,ALL
     "-Wl,--version-script=${ZNN_LOADER_VERSION_SCRIPT}"
 )
@@ -142,6 +154,11 @@ if (NOT ZNN_LEGACY)
 endif ()
 set_property(TARGET zn_loader APPEND PROPERTY LINK_DEPENDS "${ZNN_LOADER_VERSION_SCRIPT}")
 target_compile_options(zn_loader PRIVATE -Wall -Wextra -fvisibility=hidden -fvisibility-inlines-hidden -fexceptions -funwind-tables)
+# These trampolines must tail-call dlclose before their DSO is unmapped.
+set_source_files_properties(
+    zygisk/native_trampoline.cpp
+    PROPERTIES COMPILE_OPTIONS "-O2;-fno-lto"
+)
 target_compile_options(elfutil PRIVATE -fexceptions -funwind-tables)
 
 add_custom_target(zn_all DEPENDS zn_loader)

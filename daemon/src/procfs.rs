@@ -44,6 +44,24 @@ pub fn last_allocated_pid() -> Option<Pid> {
     contents.split_whitespace().nth(4)?.parse().ok()
 }
 
+pub fn process_comm(pid: Pid) -> String {
+    let Ok(contents) = fs::read_to_string(format!("/proc/{pid}/comm")) else {
+        return String::new();
+    };
+    contents.trim_end_matches(['\n', '\r', '\0']).to_owned()
+}
+
+pub fn process_arguments(pid: Pid) -> Vec<String> {
+    let Ok(contents) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        return Vec::new();
+    };
+    contents
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect()
+}
+
 pub fn basename(path: &str) -> &str {
     match path.rfind('/') {
         Some(index) => &path[index + 1..],
@@ -259,6 +277,28 @@ pub fn start_time_ticks(pid: Pid) -> Option<u64> {
     parse_start_time_ticks(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
+pub fn parent_pid(pid: Pid) -> Option<Pid> {
+    parse_parent_pid(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+pub fn effective_uid(pid: Pid) -> Option<u32> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|uids| uids.split_whitespace().nth(1))
+        .and_then(|uid| uid.parse().ok())
+}
+
+fn parse_parent_pid(stat: &str) -> Option<Pid> {
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
 fn parse_start_time_ticks(stat: &str) -> Option<u64> {
     stat.rsplit_once(')')?
         .1
@@ -387,6 +427,12 @@ mod tests {
         ));
         assert!(!is_dynamic_linker("/system_ext/bin/hyos_spawner"));
         assert!(!is_dynamic_linker(""));
+    }
+
+    #[test]
+    fn parses_the_parent_pid_after_a_comm_with_parentheses() {
+        assert_eq!(parse_parent_pid("123 (a) b) S 42 123 123 0"), Some(42));
+        assert_eq!(parse_parent_pid("malformed"), None);
     }
 
     #[test]

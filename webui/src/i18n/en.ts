@@ -26,6 +26,10 @@ export const en: Record<string, string> = {
   "plugins.checkFailed": "Couldn’t check for plugin updates.",
 
   "plugins.title": "Plugins",
+  "plugins.name": "Name",
+  "plugins.library": "Library",
+  "plugins.license": "License",
+  "plugins.repository": "Repository",
   "plugins.empty": "No hook plugins installed.",
   "plugins.update": "Update",
   "plugins.updating": "Updating…",
@@ -40,6 +44,25 @@ export const en: Record<string, string> = {
   "config.chainInlineHook": "Chained Inline Hook (Experimental)",
   "config.chainInlineHook.true": "Enabled",
   "config.chainInlineHook.false": "Disabled",
+  "config.builtinZygisk": "Enable built-in Zygisk (Experimental)",
+  "config.builtinZygisk.true": "Enabled",
+  "config.builtinZygisk.false": "Disabled",
+  "config.isolateZygoteNext": "Isolate Zygote Next mounts",
+  "config.isolateZygoteNext.true": "Enabled",
+  "config.isolateZygoteNext.false": "Disabled",
+  "config.anonymousMemory": "Anonymous memory (Experimental)",
+  "config.anonymousMemory.true": "Enabled",
+  "config.anonymousMemory.false": "Disabled",
+  "config.denylistPolicy": "Denylist Policy",
+  "config.denylistPolicy.disabled": "Disabled",
+  "config.denylistPolicy.enforced": "Enforced",
+  "config.denylistPolicy.umount_only": "Umount Only",
+  "config.injectZygote": "Inject into primary zygote",
+  "config.injectZygote.true": "Enabled",
+  "config.injectZygote.false": "Disabled",
+  "config.injectZygoteSecondary": "Inject into secondary zygote",
+  "config.injectZygoteSecondary.true": "Enabled",
+  "config.injectZygoteSecondary.false": "Disabled",
   "refresh.section.plugins": "the plugin list",
 
   "topbar.themeLabel": "Theme",
@@ -61,6 +84,7 @@ export const en: Record<string, string> = {
   "refresh.section.status": "status",
   "refresh.section.system": "device information",
   "refresh.section.modules": "the module list",
+  "refresh.section.zygiskModules": "the Zygisk module list",
   "refresh.section.config": "settings",
 
   "status.active": "Active",
@@ -74,7 +98,8 @@ export const en: Record<string, string> = {
   "zn.stopped": "Not running",
   "zn.daemon": "Daemon",
   "zn.modules.title": "ZN Modules ({n})",
-  "zn.modules.empty": "No ZN modules",
+  "zygisk.modules.title": "Zygisk Modules ({n})",
+  "zygisk.abi": "{n}-bit ABI",
   "zn.credit": "Designed by Mufanc, 5ec1cff & VeryBaaad",
 
   "info.version": "Version",
@@ -99,7 +124,6 @@ export const en: Record<string, string> = {
   "modules.failedTitle": "Load failure records",
   "modules.failedBanner":
     "Review load failure records ({n}) in the module list.",
-  "modules.noModules": "No modules",
   "modules.noProcesses": "No processes",
   "modules.control": "Load module",
   "modules.enable": "Enable module loading",
@@ -184,6 +208,8 @@ export const en: Record<string, string> = {
   "diagnostics.historyEmpty": "No recent library loads.",
   "diagnostics.historyLoaded": "Loaded",
   "diagnostics.historyLoadFailed": "Load failed",
+  "zygisk.companionFdLeak":
+    "A Zygisk module left a companion file descriptor open. It was closed automatically.",
 
   "footer.github": "Github",
 };

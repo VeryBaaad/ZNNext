@@ -67,6 +67,10 @@ const message = computed(() => {
   gap: 4px;
 }
 
+.refresh-section:empty {
+  display: none;
+}
+
 .refresh-feedback {
   display: flex;
   align-items: center;

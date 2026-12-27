@@ -65,6 +65,41 @@ export const HOOK_ROWS: HookRow[] = [
     labelKey: "config.disableZn",
     toggle: true,
   },
+  {
+    kind: "builtin-zygisk",
+    field: "builtinZygisk",
+    labelKey: "config.builtinZygisk",
+    toggle: true,
+  },
+  {
+    kind: "isolate-zygote-next",
+    field: "isolateZygoteNext",
+    labelKey: "config.isolateZygoteNext",
+    toggle: true,
+  },
+  {
+    kind: "anonymous-memory",
+    field: "anonymousMemory",
+    labelKey: "config.anonymousMemory",
+    toggle: true,
+  },
+  {
+    kind: "inject-zygote",
+    field: "injectZygote",
+    labelKey: "config.injectZygote",
+    toggle: true,
+  },
+  {
+    kind: "inject-zygote-secondary",
+    field: "injectZygoteSecondary",
+    labelKey: "config.injectZygoteSecondary",
+    toggle: true,
+  },
+  {
+    kind: "denylist-policy",
+    field: "denylistPolicy",
+    labelKey: "config.denylistPolicy",
+  },
 ];
 
 export const UI_ROW_LABEL_KEY = "config.uiStyle";
@@ -100,6 +135,14 @@ export function hookOptionLabel(
   if (id === "disable") return t("config.disable");
   if (kind === "plugin-updates") return t(`config.pluginUpdates.${id}`);
   if (kind === "chain-inline-hook") return t(`config.chainInlineHook.${id}`);
+  if (kind === "builtin-zygisk") return t(`config.builtinZygisk.${id}`);
+  if (kind === "isolate-zygote-next")
+    return t(`config.isolateZygoteNext.${id}`);
+  if (kind === "anonymous-memory") return t(`config.anonymousMemory.${id}`);
+  if (kind === "inject-zygote") return t(`config.injectZygote.${id}`);
+  if (kind === "inject-zygote-secondary")
+    return t(`config.injectZygoteSecondary.${id}`);
+  if (kind === "denylist-policy") return t(`config.denylistPolicy.${id}`);
   return pluginOptionLabel(kind, id, plugins, system?.abi, system?.abilist);
 }
 

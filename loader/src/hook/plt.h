@@ -26,4 +26,6 @@ namespace znn::hook {
 bool pltHook(void* base, const char* symbol, void* replacement,
              void** original);
 
+bool gotRestore(void* base, const char* symbol, void* expected, void* original);
+
 }  // namespace znn::hook

@@ -153,3 +153,47 @@ pub fn peer_credentials(socket: RawFd) -> io::Result<(super::Pid, u32)> {
 pub fn peer_pid(socket: RawFd) -> io::Result<super::Pid> {
     peer_credentials(socket).map(|(pid, _)| pid)
 }
+
+pub fn send_with_fd(socket: RawFd, payload: &[u8], fd: RawFd) -> io::Result<()> {
+    let mut iov = libc::iovec {
+        iov_base: payload.as_ptr().cast::<libc::c_void>().cast_mut(),
+        iov_len: payload.len(),
+    };
+    let space = unsafe { libc::CMSG_SPACE(mem::size_of::<RawFd>() as libc::c_uint) } as usize;
+    let mut control = AlignedControlBuf {
+        _align: [],
+        bytes: [MaybeUninit::zeroed(); 64],
+    };
+    if space > control.bytes.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "control buffer is too small",
+        ));
+    }
+    let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+    msg.msg_iov = &raw mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.bytes.as_mut_ptr().cast::<libc::c_void>();
+    msg.msg_controllen = space;
+    unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
+        if cmsg.is_null() {
+            return Err(io::Error::other("control header is unavailable"));
+        }
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(mem::size_of::<RawFd>() as libc::c_uint) as usize;
+        ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<RawFd>(), fd);
+    }
+    loop {
+        let sent = unsafe { libc::sendmsg(socket, &raw const msg, libc::MSG_NOSIGNAL) };
+        if sent < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        return Ok(());
+    }
+}

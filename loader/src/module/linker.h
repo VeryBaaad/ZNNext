@@ -51,8 +51,13 @@ class Library {
   void* state_ = nullptr;
 };
 
+void setAnonymousMemory(bool enabled);
+
 void prepareFork();
 void parentFork();
 void childFork();
+
+bool hasRetainedYukiStates();
+bool shutdownYukiBackend();
 
 }  // namespace znn::module::linker
