@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import dataclasses
+import importlib.util
 import os
 import re
 import shutil
@@ -176,53 +177,50 @@ def cargo_version(version_name=None):
     return ".".join(parts)
 
 
-def render_version_field(path, pattern, replacement):
-    contents = path.read_text(encoding="utf-8")
-    updated, count = re.subn(pattern, lambda _: replacement, contents, count=1)
-    if count != 1:
-        raise BuildError(
-            f"could not find the version field in {path.relative_to(ROOT)}"
-        )
-    return contents, updated
-
-
 def sync_version(value):
     global VER_NAME
     version = normalize_version(value)
     cargo = cargo_version(version)
 
-    updates = [
-        (BUILD_SCRIPT, r'(?m)^VER_NAME\s*=\s*"[^"]*"\s*$', f'VER_NAME = "{version}"'),
-        (DAEMON_MANIFEST, r'(?m)^version\s*=\s*"[^"]*"\s*$', f'version = "{cargo}"'),
-        (ZYGISK_MANIFEST, r'(?m)^version\s*=\s*"[^"]*"\s*$', f'version = "{cargo}"'),
-    ]
+    manifest_field = (r'(?m)^version\s*=\s*"[^"]*"\s*$', f'version = "{cargo}"')
+    updates = {
+        BUILD_SCRIPT: [
+            (r'(?m)^VER_NAME\s*=\s*"[^"]*"\s*$', f'VER_NAME = "{version}"'),
+        ],
+        DAEMON_MANIFEST: [manifest_field],
+        ZYGISK_MANIFEST: [manifest_field],
+    }
     if DAEMON_LOCK.is_file():
-        updates.append(
+        updates[DAEMON_LOCK] = [
             (
-                DAEMON_LOCK,
-                r'(?m)^\[\[package\]\]\nname = "daemon"\nversion = "[^"]*"',
-                f'[[package]]\nname = "daemon"\nversion = "{cargo}"',
+                rf'(?m)^\[\[package\]\]\nname = "{package}"\nversion = "[^"]*"',
+                f'[[package]]\nname = "{package}"\nversion = "{cargo}"',
             )
-        )
-        updates.append(
-            (
-                DAEMON_LOCK,
-                r'(?m)^\[\[package\]\]\nname = "zygisk"\nversion = "[^"]*"',
-                f'[[package]]\nname = "zygisk"\nversion = "{cargo}"',
-            )
-        )
+            for package in ("daemon", "zygisk")
+        ]
 
-    rendered = []
-    for path, pattern, replacement in updates:
-        contents, updated = render_version_field(path, pattern, replacement)
-        rendered.append((path, contents, updated))
-
-    for path, contents, updated in rendered:
+    rendered = {}
+    for path, fields in updates.items():
+        contents = path.read_text(encoding="utf-8")
+        updated = contents
+        for pattern, replacement in fields:
+            updated, count = re.subn(pattern, replacement, updated, count=1)
+            if count != 1:
+                raise BuildError(
+                    f"could not find the version field in {path.relative_to(ROOT)}"
+                )
         if updated != contents:
-            path.write_text(updated, encoding="utf-8")
-            print(f"synced {path.relative_to(ROOT)}", flush=True)
+            rendered[path] = updated
+
+    for path, updated in rendered.items():
+        path.write_text(updated, encoding="utf-8")
+        if path == BUILD_SCRIPT:
+            # Same-length version bumps can reuse timestamp-based bytecode within a second.
+            Path(importlib.util.cache_from_source(str(path))).unlink(missing_ok=True)
+        print(f"synced {path.relative_to(ROOT)}", flush=True)
 
     VER_NAME = version
+    verify_versions()
     print(f"version: {version} (cargo {cargo})", flush=True)
 
 

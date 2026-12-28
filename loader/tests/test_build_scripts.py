@@ -6,6 +6,7 @@ import io
 import os
 import re
 import shlex
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -27,6 +28,33 @@ def load_module(name, path):
 
 
 class BuildAndModuleRegressionTests(unittest.TestCase):
+    def test_sync_version_updates_both_packages_in_shared_lock(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for source in (
+                znn.BUILD_SCRIPT,
+                znn.DAEMON_MANIFEST,
+                znn.ZYGISK_MANIFEST,
+                znn.DAEMON_LOCK,
+            ):
+                target = root / source.relative_to(ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+
+            build = load_module("znn_sync_version", root / "build.py")
+            build.sync_version("v1.2.3.4")
+            self.assertEqual(build.lock_package_version("daemon"), "1.2.3+4")
+            self.assertEqual(build.lock_package_version("zygisk"), "1.2.3+4")
+
+            script = root / "build.py"
+            build = load_module("znn_sync_version", script)
+            timestamp = script.stat().st_mtime
+            build.sync_version("v1.2.3.5")
+            os.utime(script, (timestamp, timestamp))
+            reloaded = load_module("znn_sync_version", script)
+            self.assertEqual(reloaded.VER_NAME, "v1.2.3.5")
+            reloaded.verify_versions()
+
     def test_builtin_zygisk_policy_uses_flat_installed_host_paths(self):
         post_fs = (ROOT / "module" / "src" / "post-fs-data.sh").read_text(
             encoding="utf-8"
