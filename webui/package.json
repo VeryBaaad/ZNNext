@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@m3e/icons": "^2.15.1",
-    "@m3e/web": "^2.14.1",
+    "@m3e/web": "^2.17.0",
     "@material-symbols/font-400": "^0.51.0",
     "@material/material-color-utilities": "^0.4.0",
     "@vueuse/core": "^15.1.0",
