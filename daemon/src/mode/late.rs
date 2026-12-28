@@ -184,7 +184,7 @@ impl Daemon {
                 continue;
             }
             let exe = procfs::read_exe_path(pid);
-            if exe.is_empty() || !crate::targets::matches(&self.targets, &exe) {
+            if exe.is_empty() || !crate::targets::matches_process(&self.targets, &exe, pid) {
                 continue;
             }
             self.recheck.remove(&pid);
@@ -346,7 +346,7 @@ impl Daemon {
                 }
                 continue;
             }
-            let is_target = crate::targets::matches(&self.targets, &exe);
+            let is_target = crate::targets::matches_process(&self.targets, &exe, pid);
 
             if self.ignored.contains_key(&pid) {
                 if !is_target {
@@ -531,7 +531,7 @@ impl Daemon {
                     continue;
                 }
                 let exe = procfs::read_exe_path(pid);
-                if exe.is_empty() || !crate::targets::matches(&self.targets, &exe) {
+                if exe.is_empty() || !crate::targets::matches_process(&self.targets, &exe, pid) {
                     continue;
                 }
                 logi!("{exe} (pid {pid}): the foreign tracer went away; retrying the injection");
@@ -612,7 +612,7 @@ impl Daemon {
                 self.ignored.insert(pid, 0);
                 continue;
             }
-            if !crate::targets::matches(&self.targets, &exe) {
+            if !crate::targets::matches_process(&self.targets, &exe, pid) {
                 if !procfs::is_pre_exec_fork(&exe)
                     || procfs::start_time_ticks(pid)
                         .is_some_and(|ticks| ticks < self.started_at_ticks)
@@ -664,7 +664,7 @@ impl Daemon {
             if procfs::start_time_ticks(pid).is_none_or(|ticks| ticks < self.started_at_ticks) {
                 continue;
             }
-            if crate::targets::matches(&self.targets, &exe) {
+            if crate::targets::matches_process(&self.targets, &exe, pid) {
                 self.observe_late_target(pid, &exe);
             } else if procfs::is_pre_exec_fork(&exe) {
                 self.recheck
@@ -805,7 +805,8 @@ impl Daemon {
             );
             return Err(Seizure::GiveUp);
         }
-        if !crate::targets::has_library_for(&self.modules, exe, arch) {
+        let has_zn_library = crate::targets::has_library_for(&self.modules, exe, arch);
+        if !has_zn_library && !self.builtin_zygisk_applies(pid, exe, arch) {
             if !crate::targets::has_any_resolved_library(&self.modules, exe) {
                 logw!(
                     "{exe} (pid {pid}): declared module library is missing or unreadable; skipping"

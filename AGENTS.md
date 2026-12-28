@@ -6,10 +6,10 @@ This document provides strict guidelines, context, and constraints for AI agents
 
 Before writing, refactoring, or modifying any code, you must internalize the following absolute truths about this project. Violating these is considered a critical failure.
 
-1. IT IS a standalone, from-scratch ZygiskNext (ZN) Module Loader. Its sole purpose is to provide a runtime environment and loading mechanism specifically for modules built against the ZygiskNext API.
+1. IT IS a standalone, from-scratch ZygiskNext (ZN) Module Loader. It provides a runtime environment for modules built against the ZygiskNext API and an optional experimental compatibility host for modules built against the public standard Zygisk API.
 2. IT IS NOT ZygiskNext (ZN) itself. Never refer to this project as "ZygiskNext" or claim it is the original ZN project.
-3. IT IS NOT a generic Zygisk module loader. The Zygisk API and ZygiskNext API are distinct. Do not conflate them, and do not add generic Zygisk loading logic.
-4. IT IS NOT a full Zygisk implementation. Users requiring Zygisk must enable a separate, dedicated Zygisk implementation elsewhere.
+3. The Zygisk API and ZygiskNext API are distinct. Do not conflate them. The optional compatibility host supports only the public standard Zygisk module ABI and is experimental. Do not describe it as a complete or generic Zygisk implementation.
+4. ZygiskNext API loading remains the core purpose of this project. The experimental standard Zygisk host has limited, Android-version-dependent coverage and must not be treated as a complete replacement for a dedicated Zygisk implementation.
 
 ## ZN CLOSED-SOURCE AND STRICT CLEANROOM MANDATE
 
@@ -24,7 +24,7 @@ To comply with this and maintain legal and technical independence, you must adhe
 
 ## ARCHITECTURE OVERVIEW
 
-- loader/: The core native component (C++), injected into target processes; it loads modules and manages hooks by lots of hook engines. Its sources are split by area under loader/src/: hook/ (dynamic engine selection, inline and PLT dispatch, and the external plugin ABI), api/ (ZygiskNextAPI implementation and the per-version tables), hyos/ (HyperOS Runtime), ipc/ (daemon protocol), companion/ (companion process), module/ (zn_modules.txt matching and loading), config/, process/ and utils/ (ELF/maps helpers, memfd dlopen). Only entry.cpp exports anything (`znn_loader_init`).
+- loader/: The core native component (C++), injected into target processes; it loads modules and manages hooks by lots of hook engines. Its sources are split by area under loader/src/: hook/ (dynamic engine selection, inline and PLT dispatch, and the external plugin ABI), api/ (ZygiskNextAPI implementation and the per-version tables), hyos/ (HyperOS Runtime), ipc/ (daemon protocol), companion/ (companion process), module/ (zn_modules.txt matching and loading), zygisk/ (bridge and lifecycle for the optional standard Zygisk compatibility host), config/, process/ and utils/ (ELF/maps helpers, memfd dlopen). Only entry.cpp exports anything (`znn_loader_init`).
 - daemon/: The standalone injector executable shipped as bin/<abi>/znnd. NOT part of loader/ and never built by it; it is a Rust crate (cargo) with its own project module, which drives cargo for every shipped ABI. Every `unsafe` block lives under daemon/src/sys/, and the crate root denies `unsafe_code` so that stays enforceable.
 - plugins/: A staging directory for independent `plugin_<id>/` Git repositories. Hook backends and their upstream submodules live in those repositories and build directly with CMake. The main build ships no engines. Runtime plugins live under `/data/adb/zygisknextsu/plugins/<Android ABI>/` as `libinline_<id>.so` and `libplt_<id>.so`; metadata comes from the `.znn_plugin` ELF section and the `znn_plugin_query` export, both generated from the same plugin configuration.
 - loader/src/include/: The ZygiskNext API header (zygisk_next_api.h). DO NOT EDIT THIS.

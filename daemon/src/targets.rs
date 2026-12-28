@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::arch::Arch;
+use crate::builtin_zygisk::ZygoteStatus;
 use crate::daemon::{Daemon, MODULE_ID};
 use crate::elf;
 use crate::log::logw;
@@ -39,6 +40,7 @@ use crate::sys::fs as raw_fs;
 pub struct Target {
     pub by_name: bool,
     pub value: String,
+    pub builtin: bool,
 }
 
 impl Target {
@@ -95,6 +97,7 @@ pub fn parse_declaration(line: &str) -> Option<Declaration> {
         target: Target {
             by_name,
             value: value.to_owned(),
+            builtin: false,
         },
         companion: fields.any(|field| field == "companion"),
         library: library.to_owned(),
@@ -243,6 +246,15 @@ pub fn matches(targets: &[Target], exe: &str) -> bool {
     targets.iter().any(|target| target.matches(exe))
 }
 
+/// Built-in Zygisk targets match the executable name only when the process is
+/// actually a zygote. Module-declared targets keep their existing semantics.
+pub fn matches_process(targets: &[Target], exe: &str, pid: Pid) -> bool {
+    targets.iter().any(|target| {
+        target.matches(exe)
+            && (!target.builtin || crate::builtin_zygisk::is_zygote_process(pid, exe))
+    }) && crate::builtin_zygisk::injection_enabled(pid, exe)
+}
+
 pub fn module_matches(module: &ModuleInfo, exe: &str) -> bool {
     !exe.is_empty() && matches(&module.targets, exe)
 }
@@ -325,7 +337,13 @@ impl Daemon {
                 BTreeMap::new()
             }
         };
-        let next_targets = flatten(&next_modules);
+        let mut next_targets = flatten(&next_modules);
+        if crate::config::effective().builtin_zygisk == crate::config::BUILTIN_ZYGISK_TRUE
+            && (self.verified.has_zygisk(true) || self.verified.has_zygisk(false))
+            && crate::builtin_zygisk::has_installed_modules()
+        {
+            next_targets.extend(crate::builtin_zygisk::targets());
+        }
         let modules_changed = next_modules != self.modules;
         let targets_changed = next_targets != self.targets;
         self.modules = next_modules;
@@ -340,6 +358,21 @@ impl Daemon {
             self.state.dirty = true;
         }
         modules_changed || targets_changed
+    }
+
+    pub fn prune_zygote_status(&mut self) {
+        let mut changed = false;
+        for status in &mut self.zygotes {
+            if let Some(pid) = status.pid
+                && !procfs::same_process(pid, status.start_ticks)
+            {
+                *status = ZygoteStatus::default();
+                changed = true;
+            }
+        }
+        if changed {
+            self.state.dirty = true;
+        }
     }
 
     pub fn prune_dead_module_processes(&mut self) {

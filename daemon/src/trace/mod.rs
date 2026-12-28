@@ -22,6 +22,7 @@
 
 mod entry;
 mod inject;
+mod isolate;
 
 use std::fs;
 use std::path::Path;
@@ -41,6 +42,7 @@ use crate::sys::wait::Status;
 use crate::targets;
 
 pub(crate) use entry::{entry_point, release_tracee, set_entry_breakpoint};
+pub(crate) use inject::resolve_syscall;
 
 pub(super) const INSTRUCTION_CAPACITY: usize = 8;
 
@@ -58,6 +60,8 @@ pub enum State {
     Init,
     Dlerror,
     Cleanup,
+    IsolateEntry,
+    IsolateSyscall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +74,7 @@ pub(super) enum NamespaceSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FilePurpose {
     Loader,
+    Zygisk,
     Plugin,
     Module,
 }
@@ -109,6 +114,7 @@ pub(super) struct PlanEngines {
     pub(super) debugdata: String,
     pub(super) linker: String,
     pub(super) allow_inline_chain: bool,
+    pub(super) anonymous_memory: bool,
 }
 
 impl Default for PlanEngines {
@@ -125,6 +131,7 @@ impl Default for PlanEngines {
             debugdata: String::new(),
             linker: "dynamic".to_owned(),
             allow_inline_chain: false,
+            anonymous_memory: false,
         }
     }
 }
@@ -140,6 +147,8 @@ pub struct Tracee {
     pub(super) saved: Regs,
     pub loader: String,
     pub(super) loader_fd: i32,
+    pub(super) loader_handle: usize,
+    pub(super) zygisk_fd: i32,
     pub(super) loader_namespace: usize,
     pub(super) namespace_source: NamespaceSource,
     pub(super) content: Vec<u8>,
@@ -175,6 +184,8 @@ impl Tracee {
             saved: Regs::new(arch),
             loader: String::new(),
             loader_fd: -1,
+            loader_handle: 0,
+            zygisk_fd: -1,
             loader_namespace: 0,
             namespace_source: NamespaceSource::Default,
             content: Vec::new(),
@@ -413,7 +424,10 @@ impl Daemon {
             self.pending_fork_children.insert(pid, procfs::now_ms());
             Tracee::new(State::Traced, Arch::Unknown)
         });
-        if self.arm_entry_breakpoint(pid, &mut tracee) {
+        tracee.exe = procfs::read_exe_path(pid);
+        let armed = self.arm_entry_breakpoint(pid, &mut tracee)
+            || self.arm_zygote_next_isolation(pid, &mut tracee);
+        if armed {
             self.tracees.insert(pid, tracee);
             ptrace::cont(pid, None);
         } else {
@@ -427,7 +441,7 @@ impl Daemon {
         if tracee.exe.is_empty() {
             return false;
         }
-        if !targets::matches(&self.targets, &tracee.exe) {
+        if !targets::matches_process(&self.targets, &tracee.exe, pid) {
             return false;
         }
         if procfs::is_binfmt_translator(&tracee.exe) {
@@ -463,7 +477,8 @@ impl Daemon {
             );
             return false;
         }
-        if !targets::has_library_for(&self.modules, &tracee.exe, tracee.arch) {
+        let has_zn_library = targets::has_library_for(&self.modules, &tracee.exe, tracee.arch);
+        if !has_zn_library && !self.builtin_zygisk_applies(pid, &tracee.exe, tracee.arch) {
             if !targets::has_any_resolved_library(&self.modules, &tracee.exe) {
                 logw!(
                     "skipping {} (pid {pid}): declared module library is missing or unreadable",
@@ -569,6 +584,8 @@ impl Daemon {
             State::Dlsym => self.trap_after_dlsym(pid, tracee),
             State::Dlerror => self.trap_after_dlerror(pid, tracee),
             State::Cleanup => self.trap_cleanup(pid, tracee),
+            State::IsolateEntry => self.trap_at_isolate_entry(pid, tracee),
+            State::IsolateSyscall => self.trap_after_isolate_syscall(pid, tracee),
             State::Init => {
                 logi!("loader initialized in pid {pid}");
                 self.mark_done(pid, &tracee.exe, true);

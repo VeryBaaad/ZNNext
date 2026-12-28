@@ -75,18 +75,34 @@ impl Daemon {
                 }
             }
         }
+        if purpose == FilePurpose::Zygisk && tracee.content.is_empty() {
+            match self.verified.zygisk_content(tracee.arch.is_64()) {
+                Ok(content) => tracee.content = content,
+                Err(error) => {
+                    loge!("cannot read the built-in Zygisk host: {error}");
+                    return false;
+                }
+            }
+        }
 
         tracee.file_purpose = purpose;
         tracee.file_fd = -1;
         let name = match purpose {
             FilePurpose::Loader => "znn-loader".to_owned(),
+            FilePurpose::Zygisk => "znn-host".to_owned(),
             FilePurpose::Plugin => tracee.plugins[tracee.plugin_index].soname.clone(),
-            FilePurpose::Module => format!("znn-module-{}", tracee.module_index),
+            FilePurpose::Module => {
+                if tracee.modules[tracee.module_index].zygisk {
+                    "jit-cache".to_owned()
+                } else {
+                    format!("znn-module-{}", tracee.module_index)
+                }
+            }
         };
         tracee.file_name = name.into_bytes();
         tracee.file_name.push(0);
         tracee.file_size = match purpose {
-            FilePurpose::Loader => page::round_up(tracee.content.len()),
+            FilePurpose::Loader | FilePurpose::Zygisk => page::round_up(tracee.content.len()),
             FilePurpose::Plugin | FilePurpose::Module => {
                 page::round_up(tracee.module_content.len())
             }
@@ -167,6 +183,7 @@ impl Daemon {
             }
             let purpose = match tracee.file_purpose {
                 FilePurpose::Loader => "the loader",
+                FilePurpose::Zygisk => "the built-in Zygisk host",
                 FilePurpose::Plugin => "a hook plugin library",
                 FilePurpose::Module => "a module library",
             };
@@ -233,6 +250,14 @@ impl Daemon {
                     return self.start_resolve_namespace(pid, tracee, regs, get_ns_address);
                 }
                 self.start_dlopen(pid, tracee, regs, fd)
+            }
+            FilePurpose::Zygisk => {
+                let content = page::pad(&tracee.content);
+                if !procfs::write_to_target_fd(pid, fd, &content) {
+                    return self.abort(pid, tracee, "cannot fill the built-in Zygisk host image");
+                }
+                tracee.zygisk_fd = fd;
+                self.finish_injection(pid, tracee)
             }
             FilePurpose::Plugin => {
                 let content = page::pad(&tracee.module_content);
@@ -529,6 +554,7 @@ impl Daemon {
         }
 
         logi!("loader injected into pid {pid} (handle {handle:#x})");
+        tracee.loader_handle = handle;
 
         let Some(dlsym_address) = resolve_symbol(pid, "libdl.so", "dlsym") else {
             loge!("failed to resolve dlsym for pid {pid}");
@@ -586,6 +612,12 @@ impl Daemon {
             .enumerate()
             .map(|(index, library)| PlanModule::new(index as u32, library.path, library.companion))
             .collect();
+        if self.builtin_zygisk_applies(pid, &tracee.exe, tracee.arch) {
+            let start = tracee.modules.len() as u32;
+            tracee
+                .modules
+                .extend(crate::builtin_zygisk::plan_modules(tracee.arch, start));
+        }
         if tracee.modules.is_empty() {
             loge!("pid {pid}: no module library to load");
             return self.give_up(pid, tracee, "no module library to load");
@@ -717,6 +749,7 @@ impl Daemon {
             debugdata: settings.debugdata,
             linker: settings.linker,
             allow_inline_chain: settings.chain_inline_hook == config::CHAIN_INLINE_HOOK_TRUE,
+            anonymous_memory: settings.anonymous_memory == config::ANONYMOUS_MEMORY_TRUE,
         };
     }
 
@@ -760,9 +793,26 @@ impl Daemon {
     }
 
     fn finish_injection(&mut self, pid: Pid, tracee: &mut Tracee) -> Progress {
+        if tracee.zygisk_fd < 0 && tracee.modules.iter().any(|module| module.zygisk) {
+            tracee.content.clear();
+            let Ok(regs) = read_registers(pid, tracee.arch) else {
+                return self.abort(
+                    pid,
+                    tracee,
+                    "cannot read registers to start built-in Zygisk",
+                );
+            };
+            if !self.start_file(pid, tracee, FilePurpose::Zygisk, regs) {
+                return self.abort(pid, tracee, "cannot start built-in Zygisk in the target");
+            }
+            ptrace::cont(pid, None);
+            return Progress::Tracing;
+        }
+
         let plan = Plan {
             modules: tracee.modules.clone(),
             loader_fd: tracee.loader_fd,
+            zygisk_fd: tracee.zygisk_fd,
             inline_engine: tracee.plan_engines.inline_engine.clone(),
             inline_fallback_engine: tracee.plan_engines.inline_fallback_engine.clone(),
             inline_fd: tracee.plan_engines.inline_fd,
@@ -773,8 +823,16 @@ impl Daemon {
             plt_fallback_fd: tracee.plan_engines.plt_fallback_fd,
             debugdata: tracee.plan_engines.debugdata.clone(),
             linker: tracee.plan_engines.linker.clone(),
-            options: if tracee.plan_engines.allow_inline_chain {
+            options: (if tracee.plan_engines.allow_inline_chain {
                 plan::PLAN_ALLOW_INLINE_CHAIN
+            } else {
+                0
+            }) | if tracee.zygisk_fd >= 0 {
+                plan::PLAN_BUILTIN_ZYGISK
+            } else {
+                0
+            } | if tracee.plan_engines.anonymous_memory {
+                plan::PLAN_ANONYMOUS_MEMORY
             } else {
                 0
             },
@@ -799,14 +857,42 @@ impl Daemon {
             &mut regs,
             tracee.init_function,
             tracee.return_address(),
-            &[stack],
+            &[stack, tracee.loader_handle],
         ) || !write_registers(pid, &regs)
         {
             return self.abort(pid, tracee, "cannot enter znn_loader_init");
         }
 
         tracee.remote_fds.clear();
+        let zygisk_directories: Vec<(u32, String)> = plan
+            .modules
+            .iter()
+            .filter(|module| module.zygisk)
+            .filter_map(|module| {
+                module
+                    .path
+                    .rfind("/zygisk/")
+                    .map(|offset| (module.index, module.path[..offset].to_owned()))
+            })
+            .collect();
+        let deny_state_fd = if tracee.zygisk_fd >= 0 {
+            self.deny.readonly_fd()
+        } else {
+            None
+        };
+        self.spawn_zygisk_directory_helper(
+            pid,
+            plan.nonce,
+            plan.token,
+            zygisk_directories,
+            deny_state_fd,
+        );
         for module in plan.companions() {
+            let kind = if module.zygisk {
+                crate::companion::CompanionKind::Zygisk
+            } else {
+                crate::companion::CompanionKind::ZygiskNext
+            };
             self.spawn_companion(
                 pid,
                 tracee.arch.is_64(),
@@ -814,6 +900,7 @@ impl Daemon {
                 plan.nonce,
                 module.index,
                 plan.token,
+                kind,
             );
         }
 
@@ -1039,7 +1126,7 @@ fn resolve_dlerror(pid: Pid) -> Option<usize> {
         .find_map(|(library, symbol)| resolve_symbol(pid, library, symbol))
 }
 
-fn resolve_syscall(pid: Pid) -> Option<usize> {
+pub(crate) fn resolve_syscall(pid: Pid) -> Option<usize> {
     resolve_symbol(pid, "libc.so", "syscall")
 }
 

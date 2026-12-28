@@ -24,12 +24,15 @@ use std::fmt::Write as _;
 use std::io::Read;
 
 pub const PLAN_MAGIC: u32 = 0x5A4E_4E31; //"ZNN1"
-pub const PLAN_VERSION: u32 = 6;
+pub const PLAN_VERSION: u32 = 8;
 pub const PLAN_ALLOW_INLINE_CHAIN: u32 = 1 << 0;
+pub const PLAN_BUILTIN_ZYGISK: u32 = 1 << 1;
+pub const PLAN_ANONYMOUS_MEMORY: u32 = 1 << 2;
 pub const MODULE_COMPANION: u32 = 1 << 0;
-pub const MAX_MODULES: usize = 32;
+pub const MODULE_ZYGISK: u32 = 1 << 1;
+pub const MAX_MODULES: usize = 64;
 pub const MAX_BYTES: usize = 32 * 1024;
-pub const HEADER_SIZE: usize = 108;
+pub const HEADER_SIZE: usize = 112;
 pub const MODULE_SIZE: usize = 20;
 
 const CHANNEL_PREFIX: &str = "znn";
@@ -39,6 +42,7 @@ pub struct PlanModule {
     pub index: u32,
     pub path: String,
     pub companion: bool,
+    pub zygisk: bool,
     pub fd: i32,
 }
 
@@ -48,6 +52,17 @@ impl PlanModule {
             index,
             path,
             companion,
+            zygisk: false,
+            fd: -1,
+        }
+    }
+
+    pub fn zygisk(index: u32, path: String, companion: bool) -> Self {
+        Self {
+            index,
+            path,
+            companion,
+            zygisk: true,
             fd: -1,
         }
     }
@@ -57,6 +72,7 @@ impl PlanModule {
 pub struct Plan {
     pub modules: Vec<PlanModule>,
     pub loader_fd: i32,
+    pub zygisk_fd: i32,
     pub inline_engine: String,
     pub inline_fallback_engine: String,
     pub inline_fd: i32,
@@ -132,7 +148,9 @@ impl Plan {
         if self.modules.len() > MAX_MODULES {
             return None;
         }
-        if self.options & !PLAN_ALLOW_INLINE_CHAIN != 0 {
+        if self.options & !(PLAN_ALLOW_INLINE_CHAIN | PLAN_BUILTIN_ZYGISK | PLAN_ANONYMOUS_MEMORY)
+            != 0
+        {
             return None;
         }
         if self
@@ -146,6 +164,7 @@ impl Plan {
         let mut seen_fds = Vec::with_capacity(5 + self.modules.len());
         for fd in [
             self.loader_fd,
+            self.zygisk_fd,
             self.inline_fd,
             self.inline_fallback_fd,
             self.plt_fd,
@@ -189,6 +208,7 @@ impl Plan {
         push_u32(&mut out, self.nonce);
         out.extend_from_slice(&self.token);
         push_i32(&mut out, self.loader_fd);
+        push_i32(&mut out, self.zygisk_fd);
         push_i32(&mut out, self.inline_fd);
         push_i32(&mut out, self.inline_fallback_fd);
         push_i32(&mut out, self.plt_fd);
@@ -205,6 +225,9 @@ impl Plan {
             let mut flags = 0u32;
             if module.companion {
                 flags |= MODULE_COMPANION;
+            }
+            if module.zygisk {
+                flags |= MODULE_ZYGISK;
             }
             push_i32(&mut out, module.fd);
             push_u32(&mut out, flags);
@@ -226,6 +249,10 @@ pub fn channel_name(nonce: u32, index: u32) -> String {
     let mut name = String::with_capacity(32);
     let _ = write!(name, "{CHANNEL_PREFIX}.{nonce:08x}.{index}");
     name
+}
+
+pub fn directory_channel_name(nonce: u32) -> String {
+    format!("{CHANNEL_PREFIX}.d.{nonce:08x}")
 }
 
 pub fn direct_channel_name(nonce: u32, index: u32) -> String {
@@ -280,16 +307,19 @@ mod tests {
                     index: 0,
                     path: "/data/adb/modules/a/liba.so".to_owned(),
                     companion: true,
+                    zygisk: false,
                     fd: 12,
                 },
                 PlanModule {
                     index: 1,
                     path: "/data/adb/modules/b/libb.so".to_owned(),
                     companion: false,
+                    zygisk: true,
                     fd: 13,
                 },
             ],
             loader_fd: 7,
+            zygisk_fd: -1,
             inline_engine: "shadowhook".to_owned(),
             inline_fallback_engine: "dobby".to_owned(),
             inline_fd: 8,
@@ -320,28 +350,29 @@ mod tests {
 
         assert_eq!(&bytes[20..36], &[0xAB; 16]);
         assert_eq!(signed(36), 7);
-        assert_eq!(signed(40), 8);
-        assert_eq!(signed(44), 9);
-        assert_eq!(signed(48), 10);
-        assert_eq!(signed(52), 11);
+        assert_eq!(signed(40), -1);
+        assert_eq!(signed(44), 8);
+        assert_eq!(signed(48), 9);
+        assert_eq!(signed(52), 10);
+        assert_eq!(signed(56), 11);
 
-        assert_eq!(word(56), 0);
-        assert_eq!(word(60), 10);
+        assert_eq!(word(60), 0);
+        assert_eq!(word(64), 10);
         assert_eq!(&bytes[blob..blob + 10], b"shadowhook");
-        assert_eq!(word(64), 11);
-        assert_eq!(word(68), 5);
+        assert_eq!(word(68), 11);
+        assert_eq!(word(72), 5);
         assert_eq!(&bytes[blob + 11..blob + 16], b"dobby");
-        assert_eq!(word(72), 17);
-        assert_eq!(word(76), 7);
+        assert_eq!(word(76), 17);
+        assert_eq!(word(80), 7);
         assert_eq!(&bytes[blob + 17..blob + 24], b"yukiplt");
-        assert_eq!(word(80), 25);
-        assert_eq!(word(84), 5);
+        assert_eq!(word(84), 25);
+        assert_eq!(word(88), 5);
         assert_eq!(&bytes[blob + 25..blob + 30], b"lsplt");
-        assert_eq!(word(88), 31);
-        assert_eq!(word(92), 2);
+        assert_eq!(word(92), 31);
+        assert_eq!(word(96), 2);
         assert_eq!(&bytes[blob + 31..blob + 33], b"xz");
-        assert_eq!(word(96), 34);
-        assert_eq!(word(100), 7);
+        assert_eq!(word(100), 34);
+        assert_eq!(word(104), 7);
         assert_eq!(&bytes[blob + 34..blob + 41], b"dynamic");
 
         assert_eq!(signed(HEADER_SIZE), 12);
@@ -356,8 +387,13 @@ mod tests {
         assert_eq!(bytes[blob + offset + length], 0);
 
         assert_eq!(signed(HEADER_SIZE + MODULE_SIZE), 13);
-        assert_eq!(word(HEADER_SIZE + MODULE_SIZE + 4), 0);
+        assert_eq!(word(HEADER_SIZE + MODULE_SIZE + 4), MODULE_ZYGISK);
         assert_eq!(word(HEADER_SIZE + MODULE_SIZE + 8), 1);
+    }
+
+    #[test]
+    fn directory_channel_name_is_stable() {
+        assert_eq!(directory_channel_name(0x1234_abcd), "znn.d.1234abcd");
     }
 
     #[test]
@@ -368,10 +404,12 @@ mod tests {
                     index: index as u32,
                     path: "/x".to_owned(),
                     companion: false,
+                    zygisk: false,
                     fd: 100 + index as i32,
                 })
                 .collect(),
             loader_fd: -1,
+            zygisk_fd: -1,
             inline_engine: String::new(),
             inline_fallback_engine: String::new(),
             inline_fd: -1,
@@ -393,9 +431,11 @@ mod tests {
                 index: 0,
                 path: "/data/adb/modules/a/liba.so".to_owned(),
                 companion: false,
+                zygisk: false,
                 fd: 7,
             }],
             loader_fd: -1,
+            zygisk_fd: -1,
             inline_engine: "dobby".to_owned(),
             inline_fallback_engine: "disable".to_owned(),
             inline_fd: 7,

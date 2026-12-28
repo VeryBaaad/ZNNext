@@ -53,6 +53,13 @@ const {
   applyHookConfig,
 } = data;
 
+const zygiskModules = computed(() => {
+  const report = data.zygiskModules.value;
+  if (config.value?.builtinZygisk.value === "false" || !report?.enabled)
+    return null;
+  return report.modules;
+});
+
 provideAppActions({
   plugins: data.plugins,
   pluginReleases: data.pluginReleases,
@@ -106,6 +113,7 @@ onMounted(() => {
     :status="status"
     :system="system"
     :modules="modules"
+    :zygisk-modules="zygiskModules"
     :config="config"
   />
 </template>

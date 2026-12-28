@@ -204,6 +204,55 @@ fn first_line(binary: &str, argument: &str) -> String {
         .to_owned()
 }
 
+pub fn capture_output(binary: &str, arguments: &[&str]) -> Option<String> {
+    const MAX_BYTES: usize = 64 * 1024;
+    let mut child = Command::new(binary)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let fd = stdout.as_raw_fd();
+    let _ = raw_fs::set_nonblocking(fd, true);
+    let deadline = Instant::now() + HELPER_TIMEOUT;
+    let mut output = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let timeout_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
+        match poll::poll_readable(&[fd], timeout_ms) {
+            Ok(ready) if ready.is_empty() => break,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+        match stdout.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                let take = read.min(MAX_BYTES.saturating_sub(output.len()));
+                output.extend_from_slice(&chunk[..take]);
+                if output.len() >= MAX_BYTES {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(_) => break,
+        }
+    }
+    drop(stdout);
+    if child.try_wait().ok().flatten().is_none() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    Some(String::from_utf8_lossy(&output).into_owned())
+}
+
 pub fn run_helper(binary: &str, arguments: &[&str], environment: &[(&str, &str)]) -> bool {
     let mut command = Command::new(binary);
     command

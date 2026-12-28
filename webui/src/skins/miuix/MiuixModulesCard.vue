@@ -33,15 +33,20 @@ import {
 } from "miuix-vue";
 import { computed, ref, watch } from "vue";
 
-import { moduleStatusKey, type ZnnModule } from "../../api/modules";
+import {
+  moduleStatusKey,
+  type ModuleEntry,
+  type ZnnModule,
+} from "../../api/modules";
 import CopyFailure from "../../components/CopyFailure.vue";
 import MissingLibraryList from "../../components/MissingLibraryList.vue";
 import { useAppActions } from "../../composables/app-actions";
 import { t } from "../../i18n";
 import { formatFailureMetadata } from "../../util/failure-metadata";
+import { zygiskAbiLabels, zygiskDetails } from "../../util/zygisk-module";
 import { ChevronForward } from "./icons";
 
-const props = defineProps<{ modules: ZnnModule[] }>();
+const props = defineProps<{ modules: ModuleEntry[] }>();
 const actions = useAppActions();
 const toggling = ref(false);
 
@@ -52,13 +57,17 @@ const selected = computed(() =>
   props.modules.find((module) => module.id === selectedId.value),
 );
 
+const selectedZn = computed(() =>
+  selected.value && !("abis" in selected.value) ? selected.value : undefined,
+);
+
 watch(selected, (module) => {
   if (!module) sheetOpen.value = false;
 });
 
-const processes = computed(() => selected.value?.processes ?? []);
+const processes = computed(() => selectedZn.value?.processes ?? []);
 
-const failures = computed(() => selected.value?.failed ?? []);
+const failures = computed(() => selectedZn.value?.failed ?? []);
 
 const sheetTitle = computed(() =>
   selected.value ? `${selected.value.name} (${selected.value.id})` : "",
@@ -91,7 +100,7 @@ function canControl(module: ZnnModule): boolean {
 }
 
 async function toggleSelected(enabled: boolean): Promise<void> {
-  const module = selected.value;
+  const module = selectedZn.value;
   if (!module || !canControl(module) || toggling.value) return;
   toggling.value = true;
   try {
@@ -112,7 +121,7 @@ async function toggleDeclaration(
   service: string,
   enabled: boolean,
 ): Promise<void> {
-  const module = selected.value;
+  const module = selectedZn.value;
   if (!module || !canControl(module)) return;
   try {
     await actions.setDeclarationEnabled(module.id, library, service, enabled);
@@ -129,20 +138,24 @@ async function toggleDeclaration(
 <template>
   <MiuixCard class="miuix-modules-card">
     <MiuixBasicComponent
-      v-if="props.modules.length === 0"
-      :title="t('modules.noModules')"
-      disabled
-    />
-    <MiuixBasicComponent
       v-for="module in props.modules"
       :key="module.id"
       class="miuix-module-row"
       clickable
       :title="`${module.name} (${module.id})`"
-      :summary="summary(module)"
+      :summary="'abis' in module ? undefined : summary(module)"
       @click="open(module.id)"
     >
       <template #end>
+        <span v-if="'abis' in module" class="miuix-zygisk-abis">
+          <span
+            v-for="label in zygiskAbiLabels(module)"
+            :key="label"
+            :aria-label="t('zygisk.abi', { n: label })"
+            class="miuix-zygisk-abi-badge"
+            >{{ label }}</span
+          >
+        </span>
         <span class="miuix-chevron"
           ><MiuixIcon :icon="ChevronForward" :size="20"
         /></span>
@@ -151,31 +164,39 @@ async function toggleDeclaration(
   </MiuixCard>
 
   <MiuixBottomSheet v-model="sheetOpen" :title="sheetTitle">
+    <template v-if="selected && 'abis' in selected">
+      <MiuixBasicComponent
+        v-for="field in zygiskDetails(selected)"
+        :key="field.label"
+        :title="field.label"
+        :summary="field.value"
+      />
+    </template>
     <MiuixSwitchPreference
-      v-if="selected"
+      v-if="selectedZn"
       :title="t('modules.control')"
-      :model-value="selected.disabled !== true"
-      :disabled="toggling || !canControl(selected)"
+      :model-value="selectedZn.disabled !== true"
+      :disabled="toggling || !canControl(selectedZn)"
       @update:model-value="toggleSelected"
     />
     <MiuixBasicComponent
-      v-for="declaration in selected?.declarations"
-      :key="`${selected?.id}:${declaration.library}:${declaration.service}`"
+      v-for="declaration in selectedZn?.declarations"
+      :key="`${selectedZn?.id}:${declaration.library}:${declaration.service}`"
       :title="`${declaration.library} · ${declaration.service}`"
     >
       <template #end>
         <MiuixSwitch
           :model-value="declaration.enabled"
-          :disabled="!selected || !canControl(selected)"
+          :disabled="!selectedZn || !canControl(selectedZn)"
           @update:model-value="
             toggleDeclaration(declaration.library, declaration.service, $event)
           "
         />
         <MiuixButton
           @click.stop="
-            selected &&
+            selectedZn &&
             actions.reloadDeclaration(
-              selected.id,
+              selectedZn.id,
               declaration.library,
               declaration.service,
             )
@@ -186,17 +207,17 @@ async function toggleDeclaration(
       </template>
     </MiuixBasicComponent>
     <MiuixBasicComponent
-      v-if="selected?.version"
+      v-if="selectedZn?.version"
       :title="t('info.version')"
-      :summary="selected.version"
+      :summary="selectedZn.version"
     />
-    <MiuixBasicComponent v-if="selected?.missingLibraries?.length">
-      <MissingLibraryList :libraries="selected.missingLibraries" />
+    <MiuixBasicComponent v-if="selectedZn?.missingLibraries?.length">
+      <MissingLibraryList :libraries="selectedZn.missingLibraries" />
     </MiuixBasicComponent>
     <MiuixBasicComponent
       v-if="
-        selected &&
-        !moduleStatusKey(selected) &&
+        selectedZn &&
+        !moduleStatusKey(selectedZn) &&
         processes.length === 0 &&
         failures.length === 0
       "
@@ -226,8 +247,8 @@ async function toggleDeclaration(
         title-color="var(--m-color-error)"
       >
         <template #end>
-          <div v-if="selected" @keydown.enter.stop @keydown.space.stop>
-            <CopyFailure :module="selected" :failure="failure" />
+          <div v-if="selectedZn" @keydown.enter.stop @keydown.space.stop>
+            <CopyFailure :module="selectedZn" :failure="failure" />
           </div>
         </template>
       </MiuixBasicComponent>

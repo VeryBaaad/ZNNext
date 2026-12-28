@@ -1,0 +1,13 @@
+[package]
+name = "zygisk"
+version = "3.2.0"
+edition = "2024"
+description = "Cleanroom Zygisk host protocol types for ZNNext"
+license = "GPL-3.0-or-later AND LicenseRef-DCLPL-2.0"
+
+[dependencies]
+object = { version = "0.41", default-features = false, features = [
+    "read",
+    "std",
+] }
+serde = { version = "1.0.229", features = ["derive"] }

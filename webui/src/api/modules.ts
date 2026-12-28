@@ -55,14 +55,29 @@ export interface ZnnDeclaration {
   companion: boolean;
 }
 
+export interface ZygiskModule {
+  id: string;
+  name: string;
+  version: string;
+  abis: string[];
+}
+
+export type ModuleEntry = ZnnModule | ZygiskModule;
+
+export interface ZygiskModulesReport {
+  enabled: boolean;
+  modules: ZygiskModule[];
+}
+
 export function moduleStatusKey(
-  module: ZnnModule,
+  module: ModuleEntry,
 ):
   | "modules.disabled"
   | "modules.noDeclarations"
   | "modules.missingLibraries"
   | "modules.waitingForTarget"
   | undefined {
+  if ("abis" in module) return;
   if (module.disabled === true) return "modules.disabled";
   if (module.declarationIssue === "noDeclarations")
     return "modules.noDeclarations";
@@ -206,4 +221,34 @@ export async function reloadDeclaration(
   await execText(
     `${apiBinary()} --ctl znmod reload ${shellQuote(id + ":" + library)}${service ? ` ${shellQuote(service)}` : ""}`,
   );
+}
+
+export async function getZygiskModules(): Promise<ZygiskModulesReport> {
+  const raw = await execJson<unknown>(`${apiBinary()} --ctl zygisk-modules`);
+  if (typeof raw !== "object" || raw === null)
+    throw new Error("unexpected Zygisk modules response");
+  const report = raw as Record<string, unknown>;
+  if (typeof report.enabled !== "boolean" || !Array.isArray(report.modules))
+    throw new Error("unexpected Zygisk modules response");
+  const modules = report.modules.flatMap((item): ZygiskModule[] => {
+    if (typeof item !== "object" || item === null) return [];
+    const module = item as Record<string, unknown>;
+    if (
+      typeof module.id !== "string" ||
+      typeof module.name !== "string" ||
+      !Array.isArray(module.abis)
+    )
+      return [];
+    return [
+      {
+        id: module.id,
+        name: module.name,
+        version: typeof module.version === "string" ? module.version : "",
+        abis: module.abis.filter(
+          (abi): abi is string => typeof abi === "string",
+        ),
+      },
+    ];
+  });
+  return { enabled: report.enabled, modules };
 }

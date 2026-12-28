@@ -35,9 +35,11 @@
 #include <string>
 
 #include "hook/backend.h"
+#include "hook/plugin_atfork.h"
 #include "log.h"
 #include "process/self.h"
 #include "utils/dlext.h"
+#include "utils/elf_nodelete.h"
 
 namespace znn::hook::detail {
 
@@ -116,6 +118,9 @@ inline void* loadLibraryFromFd(StagedFd* io_fd, const std::string& soname) {
     return nullptr;
   }
 
+  if (!znn::clearElfNodeleteFlag(staged.fd)) {
+    LOGW("hook plugin %s: cannot clear the NODELETE flag", soname.c_str());
+  }
   void* handle = dlopenFd(staged.fd, soname.c_str(), RTLD_NOW | RTLD_LOCAL);
   if (sameStagedInode(staged)) {
     close(staged.fd);
@@ -197,7 +202,26 @@ struct LoadedPluginHandle {
   void* dl_handle = nullptr;
   const Vtable* vtable = nullptr;
   std::string soname;
+  uintptr_t atfork_base = 0;
+  bool atfork_armed = false;
+  bool unload_safe = true;
 };
+
+template <typename Vtable>
+void closeLoadedPlugin(LoadedPluginHandle<Vtable>* loaded) {
+  if (!loaded || !loaded->dl_handle) return;
+  if (!loaded->unload_safe) {
+    LOGW("%s: leaving the plugin loaded because its atfork state is unknown",
+         loaded->soname.c_str());
+    loaded->dl_handle = nullptr;
+    loaded->vtable = nullptr;
+    return;
+  }
+  if (loaded->atfork_armed) plugin_atfork::disarm(loaded->atfork_base);
+  dlclose(loaded->dl_handle);
+  loaded->dl_handle = nullptr;
+  loaded->vtable = nullptr;
+}
 
 template <typename Traits>
 LoadedPluginHandle<typename Traits::Vtable> openPlugin(
@@ -255,6 +279,14 @@ LoadedPluginHandle<typename Traits::Vtable> openPlugin(
   }
   bind_host(host);
 
+  const plugin_atfork::ArmResult atfork =
+      plugin_atfork::arm(const_cast<typename Traits::Vtable*>(vtable));
+  out.atfork_base = atfork.base;
+  out.atfork_armed = atfork.armed;
+  out.unload_safe = atfork.unload_safe;
+  if (!out.unload_safe) {
+    LOGW("%s: cannot track pthread_atfork handlers", out.soname.c_str());
+  }
   out.dl_handle = handle;
   out.vtable = vtable;
   return out;
@@ -400,6 +432,10 @@ class BackendSlot {
 
     Engine chosen = requested;
     const Vtable* ready = nullptr;
+    void* ready_handle = nullptr;
+    uintptr_t ready_atfork_base = 0;
+    bool ready_atfork_armed = false;
+    bool ready_unload_safe = true;
     {
       LoadedPluginHandle<Vtable> loaded{};
 #if defined(__cpp_exceptions)
@@ -409,10 +445,14 @@ class BackendSlot {
         if (loaded.vtable) {
           if (loaded.vtable->init()) {
             ready = loaded.vtable;
+            ready_handle = loaded.dl_handle;
+            ready_atfork_base = loaded.atfork_base;
+            ready_atfork_armed = loaded.atfork_armed;
+            ready_unload_safe = loaded.unload_safe;
             closeStagedFd(&fallback_fd);
           } else {
             LOGW("%s initialization failed", loaded.soname.c_str());
-            if (loaded.dl_handle) dlclose(loaded.dl_handle);
+            closeLoadedPlugin(&loaded);
           }
         }
 #if defined(__cpp_exceptions)
@@ -420,7 +460,7 @@ class BackendSlot {
         LOGE("%s threw an exception during initialization",
              loaded.soname.empty() ? Traits::engineName(requested)
                                    : loaded.soname.c_str());
-        if (loaded.dl_handle) dlclose(loaded.dl_handle);
+        closeLoadedPlugin(&loaded);
         ready = nullptr;
       }
 #endif
@@ -440,16 +480,20 @@ class BackendSlot {
                getpid());
           chosen = fallback;
           ready = fb.vtable;
+          ready_handle = fb.dl_handle;
+          ready_atfork_base = fb.atfork_base;
+          ready_atfork_armed = fb.atfork_armed;
+          ready_unload_safe = fb.unload_safe;
         } else {
           if (fb.vtable) LOGW("%s initialization failed", fb.soname.c_str());
-          if (fb.dl_handle) dlclose(fb.dl_handle);
+          closeLoadedPlugin(&fb);
         }
 #if defined(__cpp_exceptions)
       } catch (...) {
         LOGE("%s threw an exception during fallback initialization",
              fb.soname.empty() ? Traits::engineName(fallback)
                                : fb.soname.c_str());
-        if (fb.dl_handle) dlclose(fb.dl_handle);
+        closeLoadedPlugin(&fb);
         ready = nullptr;
       }
 #endif
@@ -467,6 +511,10 @@ class BackendSlot {
     fallback_fd_ = StagedFd{};
     fd_guard.clear_global = false;
     engine_ = chosen;
+    dl_handle_ = ready_handle;
+    atfork_base_ = ready_atfork_base;
+    atfork_armed_ = ready_atfork_armed;
+    unload_safe_ = ready_unload_safe;
     vtable_.store(ready, std::memory_order_release);
     finalized_ = true;
     done_.store(true, std::memory_order_release);
@@ -474,6 +522,39 @@ class BackendSlot {
     init_guard.active = false;
     cv_.notify_all();
     return ready;
+  }
+
+  void release() {
+    void* handle = nullptr;
+    uintptr_t atfork_base = 0;
+    bool atfork_armed = false;
+    bool unload_safe = true;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      closeStagedFd(&primary_fd_);
+      closeStagedFd(&fallback_fd_);
+      handle = dl_handle_;
+      atfork_base = atfork_base_;
+      atfork_armed = atfork_armed_;
+      unload_safe = unload_safe_;
+      dl_handle_ = nullptr;
+      atfork_base_ = 0;
+      atfork_armed_ = false;
+      unload_safe_ = true;
+      engine_ = Traits::disabled();
+      vtable_.store(nullptr, std::memory_order_release);
+      finalized_ = true;
+      done_.store(true, std::memory_order_release);
+      initializing_ = false;
+      cv_.notify_all();
+    }
+    if (!handle) return;
+    if (!unload_safe) {
+      LOGW("hook engines: leaving a loaded plugin behind");
+      return;
+    }
+    if (atfork_armed) plugin_atfork::disarm(atfork_base);
+    dlclose(handle);
   }
 
  private:
@@ -487,6 +568,10 @@ class BackendSlot {
   std::atomic<bool> done_{false};
   Engine engine_ = Traits::disabled();
   std::atomic<const Vtable*> vtable_{nullptr};
+  void* dl_handle_ = nullptr;
+  uintptr_t atfork_base_ = 0;
+  bool atfork_armed_ = false;
+  bool unload_safe_ = true;
 };
 
 }  // namespace znn::hook::detail

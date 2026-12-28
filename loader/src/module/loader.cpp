@@ -31,6 +31,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -45,6 +46,7 @@
 #include "module/handle.h"
 #include "module/linker.h"
 #include "process/self.h"
+#include "utils/atfork_handlers.h"
 #include "utils/dlext.h"
 #include "utils/elf_util.h"
 
@@ -80,6 +82,10 @@ std::mutex& loadedMutex() {
   static auto* m = new std::mutex();
   return *m;
 }
+
+char g_atfork_cookie = 0;
+std::atomic<bool> g_atfork_owned{false};
+std::atomic<bool> g_atfork_registered{false};
 
 std::vector<ModuleHandle*>& loadedModules() {
   static auto* v = new std::vector<ModuleHandle*>();
@@ -132,8 +138,11 @@ void ensureCompanionAtforkRegistered() {
   std::call_once(*atfork_once, [] {
     (void)loadedMutex();
     (void)loadedModules();
-    pthread_atfork(companionAtforkPrepare, companionAtforkParent,
-                   companionAtforkChild);
+    const bool owned =
+        atfork::registerHandlers(companionAtforkPrepare, companionAtforkParent,
+                                 companionAtforkChild, &g_atfork_cookie);
+    g_atfork_owned.store(owned, std::memory_order_relaxed);
+    g_atfork_registered.store(true, std::memory_order_release);
   });
 }
 
@@ -292,6 +301,19 @@ void loadEntry(const Plan& plan, PlanModule& entry) {
 
 void ensureCoreAtforkRegistered() { ensureCompanionAtforkRegistered(); }
 
+bool coreAtforkRemovable() {
+  return !g_atfork_registered.load(std::memory_order_acquire) ||
+         g_atfork_owned.load(std::memory_order_relaxed);
+}
+
+bool removeCoreAtforkRegistered() {
+  if (!g_atfork_registered.load(std::memory_order_acquire)) return true;
+  if (!g_atfork_owned.load(std::memory_order_relaxed)) return false;
+  atfork::unregisterHandlers(&g_atfork_cookie);
+  g_atfork_registered.store(false, std::memory_order_release);
+  return true;
+}
+
 bool reloadModule(const std::string& path) {
   bool reloaded = false;
   std::lock_guard<std::mutex> lock(loadedMutex());
@@ -303,6 +325,11 @@ bool reloadModule(const std::string& path) {
     reloaded = true;
   }
   return reloaded;
+}
+
+bool hasLoadedModules() {
+  std::lock_guard<std::mutex> lock(loadedMutex());
+  return !loadedModules().empty();
 }
 
 void startReloadServer() {
@@ -345,9 +372,16 @@ void startReloadServer() {
 }
 
 void loadAll(Plan& plan) {
-  LOGI("loading %zu module(s) from the boot plan", plan.modules.size());
-  for (auto& entry : plan.modules) loadEntry(plan, entry);
-  startReloadServer();
+  size_t count = 0;
+  for (const auto& entry : plan.modules) {
+    if (!entry.zygisk) ++count;
+  }
+  LOGI("loading %zu module(s) from the boot plan", count);
+  for (auto& entry : plan.modules) {
+    if (entry.zygisk) continue;
+    loadEntry(plan, entry);
+  }
+  if (count > 0) startReloadServer();
 }
 
 }  // namespace znn::module

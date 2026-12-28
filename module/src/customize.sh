@@ -150,10 +150,12 @@ if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ]; then
   if [ "$IS64BIT" = "true" ]; then
     ui_print "- Extracting x64 libraries"
     extract "$ZIPFILE" 'lib/x86_64/libzn_loader.so' "$MODPATH/lib64" true
+    extract "$ZIPFILE" 'lib/x86_64/libzygisk.so' "$MODPATH/lib64" true
     extract "$ZIPFILE" 'bin/x86_64/znnd' "$MODPATH/bin" true
     if zip_has_file 'lib/x86/libzn_loader.so'; then
       ui_print "- Extracting x86 libraries"
       extract "$ZIPFILE" 'lib/x86/libzn_loader.so' "$MODPATH/lib" true
+      extract "$ZIPFILE" 'lib/x86/libzygisk.so' "$MODPATH/lib" true
     fi
     if zip_has_file 'bin/x86/znnd'; then
       extract_znnd32 'bin/x86/znnd'
@@ -162,16 +164,20 @@ if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ]; then
     ui_print "- Extracting x86 libraries"
     extract "$ZIPFILE" 'lib/x86/libzn_loader.so' "$MODPATH/lib" true
     extract "$ZIPFILE" 'lib/x86/libzn_loader.so' "$MODPATH/lib64" true
+    extract "$ZIPFILE" 'lib/x86/libzygisk.so' "$MODPATH/lib" true
+    extract "$ZIPFILE" 'lib/x86/libzygisk.so' "$MODPATH/lib64" true
     extract "$ZIPFILE" 'bin/x86/znnd' "$MODPATH/bin" true
   fi
 elif [ "$ARCH" = "arm" ] || [ "$ARCH" = "arm64" ]; then
   if [ "$IS64BIT" = "true" ]; then
     ui_print "- Extracting arm64 libraries"
     extract "$ZIPFILE" 'lib/arm64-v8a/libzn_loader.so' "$MODPATH/lib64" true
+    extract "$ZIPFILE" 'lib/arm64-v8a/libzygisk.so' "$MODPATH/lib64" true
     extract "$ZIPFILE" 'bin/arm64-v8a/znnd' "$MODPATH/bin" true
     if zip_has_file 'lib/armeabi-v7a/libzn_loader.so'; then
       ui_print "- Extracting arm libraries"
       extract "$ZIPFILE" 'lib/armeabi-v7a/libzn_loader.so' "$MODPATH/lib" true
+      extract "$ZIPFILE" 'lib/armeabi-v7a/libzygisk.so' "$MODPATH/lib" true
     fi
     if zip_has_file 'bin/armeabi-v7a/znnd'; then
       extract_znnd32 'bin/armeabi-v7a/znnd'
@@ -180,20 +186,26 @@ elif [ "$ARCH" = "arm" ] || [ "$ARCH" = "arm64" ]; then
     ui_print "- Extracting arm libraries"
     extract "$ZIPFILE" "lib/$ARM32_ABI/libzn_loader.so" "$MODPATH/lib" true
     extract "$ZIPFILE" "lib/$ARM32_ABI/libzn_loader.so" "$MODPATH/lib64" true
+    extract "$ZIPFILE" "lib/$ARM32_ABI/libzygisk.so" "$MODPATH/lib" true
+    extract "$ZIPFILE" "lib/$ARM32_ABI/libzygisk.so" "$MODPATH/lib64" true
     extract "$ZIPFILE" "bin/$ARM32_ABI/znnd" "$MODPATH/bin" true
   fi
 elif [ "$ARCH" = "riscv64" ]; then
   ui_print "- Extracting RISC-V libraries"
   extract "$ZIPFILE" 'lib/riscv64/libzn_loader.so' "$MODPATH/lib" true
   extract "$ZIPFILE" 'lib/riscv64/libzn_loader.so' "$MODPATH/lib64" true
+  extract "$ZIPFILE" 'lib/riscv64/libzygisk.so' "$MODPATH/lib" true
+  extract "$ZIPFILE" 'lib/riscv64/libzygisk.so' "$MODPATH/lib64" true
   extract "$ZIPFILE" 'bin/riscv64/znnd' "$MODPATH/bin" true
 elif [ "$ARCH" = "mips" ] || [ "$ARCH" = "mips64" ]; then
   ui_print "- Extracting MIPS libraries"
   if [ "$IS64BIT" = "true" ]; then
     extract "$ZIPFILE" 'lib/mips64/libzn_loader.so' "$MODPATH/lib64" true
+    extract "$ZIPFILE" 'lib/mips64/libzygisk.so' "$MODPATH/lib64" true
     extract "$ZIPFILE" 'bin/mips64/znnd' "$MODPATH/bin" true
     if zip_has_file "lib/$MIPS32_ABI/libzn_loader.so"; then
       extract "$ZIPFILE" "lib/$MIPS32_ABI/libzn_loader.so" "$MODPATH/lib" true
+      extract "$ZIPFILE" "lib/$MIPS32_ABI/libzygisk.so" "$MODPATH/lib" true
     fi
     if zip_has_file "bin/$MIPS32_ABI/znnd"; then
       extract_znnd32 "bin/$MIPS32_ABI/znnd"
@@ -201,6 +213,8 @@ elif [ "$ARCH" = "mips" ] || [ "$ARCH" = "mips64" ]; then
   else
     extract "$ZIPFILE" 'lib/mips/libzn_loader.so' "$MODPATH/lib" true
     extract "$ZIPFILE" 'lib/mips/libzn_loader.so' "$MODPATH/lib64" true
+    extract "$ZIPFILE" 'lib/mips/libzygisk.so' "$MODPATH/lib" true
+    extract "$ZIPFILE" 'lib/mips/libzygisk.so' "$MODPATH/lib64" true
     extract "$ZIPFILE" 'bin/mips/znnd' "$MODPATH/bin" true
   fi
 fi
@@ -278,10 +292,5 @@ install_znnctl
 extract "$ZIPFILE" 'default-plugins.sh' "$TMPDIR/.vunzip"
 . "$TMPDIR/.vunzip/default-plugins.sh"
 install_default_plugins || ui_print "! Default plugin installation failed; install plugins manually"
-
-ui_print "- "
-ui_print "! This module is not a Zygisk implementation, "
-ui_print "! install it separately if you needed"
-ui_print "- "
 
 ui_print "- Welcome to ZNNext!"

@@ -440,6 +440,7 @@ mod tests {
             target: Target {
                 by_name: false,
                 value: path.to_owned(),
+                builtin: false,
             },
             companion: false,
             library: library.to_owned(),
@@ -451,6 +452,7 @@ mod tests {
         let target = Target {
             by_name: false,
             value: "/system/bin/netd".to_owned(),
+            builtin: false,
         };
         assert!(target_matches_selector(&target, "netd"));
         assert!(target_matches_selector(&target, "/system/bin/netd"));

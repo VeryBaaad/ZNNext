@@ -108,6 +108,36 @@ pub fn compare(
             Some(current.chain_inline_hook),
             Some(proposed.chain_inline_hook.as_str()),
         ),
+        (
+            "builtin-zygisk",
+            Some(current.builtin_zygisk),
+            Some(proposed.builtin_zygisk.as_str()),
+        ),
+        (
+            "isolate-zygote-next",
+            Some(current.isolate_zygote_next),
+            Some(proposed.isolate_zygote_next.as_str()),
+        ),
+        (
+            "anonymous-memory",
+            Some(current.anonymous_memory),
+            Some(proposed.anonymous_memory.as_str()),
+        ),
+        (
+            "inject-zygote",
+            Some(current.inject_zygote),
+            Some(proposed.inject_zygote.as_str()),
+        ),
+        (
+            "inject-zygote-secondary",
+            Some(current.inject_zygote_secondary),
+            Some(proposed.inject_zygote_secondary.as_str()),
+        ),
+        (
+            "denylist-policy",
+            Some(current.denylist_policy),
+            Some(proposed.denylist_policy.as_str()),
+        ),
     ];
     let mut changes = BTreeMap::new();
     for (key, from, to) in fields {

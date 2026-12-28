@@ -26,9 +26,7 @@
 </div>
 
 > [!IMPORTANT]
-> ZNNext is not a **Zygisk** implementation
-> 
-> ZNNext 不是一个 **Zygisk** 实现
+> ZNNext 主供 Zygisk Next API，非供可選之 Zygisk API。
 
 ---
 

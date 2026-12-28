@@ -45,12 +45,17 @@ fi
 
 (cd "$ROOT_DIR/.github/scripts/mazoku-devkey" && cargo fmt)
 (cd "$ROOT_DIR/daemon" && cargo fmt)
+(cd "$ROOT_DIR/daemon/zygisk" && cargo fmt)
 (cd "$ROOT_DIR/module/sign" && cargo fmt)
 
 format_cpp_in \
   "$ROOT_DIR/loader" \
   '^(src|tests)/.*\.(cpp|h|hpp|c)$' \
   '^src/(include/zygisk_next_api\.h|external/(lzma/|shadowhook/sh_linker\.c))'
+
+format_cpp_in \
+  "$ROOT_DIR/zygisk" \
+  '^(src|include)/.*\.(cpp|h|hpp|c)$'
 
 (cd "$ROOT_DIR/webui" && npx prettier --write "src/**/*.{vue,ts,js,css}")
 

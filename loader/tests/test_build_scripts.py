@@ -27,6 +27,53 @@ def load_module(name, path):
 
 
 class BuildAndModuleRegressionTests(unittest.TestCase):
+    def test_builtin_zygisk_policy_uses_flat_installed_host_paths(self):
+        post_fs = (ROOT / "module" / "src" / "post-fs-data.sh").read_text(
+            encoding="utf-8"
+        )
+        customize = (ROOT / "module" / "src" / "customize.sh").read_text(
+            encoding="utf-8"
+        )
+        sepolicy = (ROOT / "module" / "src" / "sepolicy.rule").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('"$MODDIR"/lib/libzygisk.so', post_fs)
+        self.assertIn('"$MODDIR"/lib64/libzygisk.so', post_fs)
+        self.assertNotIn('"$MODDIR"/lib/*/libzygisk.so', post_fs)
+        self.assertIn('lib/$MIPS32_ABI/libzygisk.so', customize)
+        self.assertIn('getprop ro.product.cpu.abilist64', post_fs)
+        self.assertIn('has-zygisk-modules "$abi"', post_fs)
+        self.assertIn('arm64-v8a | x86_64 | riscv64 | mips64)', post_fs)
+        self.assertNotIn(".builtin_zygisk_policy_ready", post_fs)
+        self.assertNotIn("allow zygote adb_data_file", sepolicy)
+        self.assertIn('rule_zygote_dir="allow zygote adb_data_file dir search"', post_fs)
+        self.assertIn(
+            'rule_zygote_file="allow zygote adb_data_file file { getattr open map read }"',
+            post_fs,
+        )
+        self.assertIn('rule_system_dir="allow system_server adb_data_file dir search"', post_fs)
+        self.assertIn(
+            'rule_system_file="allow system_server adb_data_file file { getattr open map read }"',
+            post_fs,
+        )
+
+    def test_zygisk_jni_signatures_include_current_aosp_entries(self):
+        host = (ROOT / "zygisk" / "src" / "jni.cpp").read_text(encoding="utf-8")
+        adjacent_literals_joined = re.sub(r'"\s*"', "", host)
+
+        self.assertIn(
+            "(II[II[[IILjava/lang/String;Ljava/lang/String;[I[IZLjava/lang/String;"
+            "Ljava/lang/String;Z[Ljava/lang/String;[Ljava/lang/String;ZZZ)I",
+            adjacent_literals_joined,
+        )
+        self.assertIn(
+            "(II[II[[IILjava/lang/String;Ljava/lang/String;ZLjava/lang/String;"
+            "Ljava/lang/String;Z[Ljava/lang/String;[Ljava/lang/String;ZZZ)V",
+            adjacent_literals_joined,
+        )
+        self.assertIn("(II[II[[IJJ)I", adjacent_literals_joined)
+
     def test_legacy_copy_file_retry_raises_on_persistent_permission_error(self):
         source = (ROOT / "daemon" / "legacy.py").read_text(encoding="utf-8")
         self.assertNotIn("mklink", source)
@@ -747,13 +794,15 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         for marker in (
             "stage-common",
             "stage-loader-${{ matrix.abi }}-${{ matrix.variant }}",
+            "stage-zygisk-${{ matrix.abi }}-${{ matrix.variant }}",
             "stage-daemon-${{ matrix.abi }}",
             "--components webui",
             "--components loader",
+            "--components zygisk",
             "--components daemon",
             "zipRelease zipDebug --no-build --skip-webui",
             "--abis arm64-v8a,armeabi-v7a,x86_64,x86,riscv64",
-            'test "$count" -eq 16',
+            'test "$count" -eq 26',
         ):
             self.assertIn(marker, ci_yml)
 
@@ -875,6 +924,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         loader_job = job_section("loader")
         devkey_job = job_section("devkey")
         daemon_job = job_section("daemon")
+        zygisk_job = job_section("zygisk")
         build_job = job_section("build")
 
         self.assertIn("cargo test --locked --manifest-path daemon/Cargo.toml", common_job)
@@ -888,6 +938,12 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         self.assertIn("abi: [arm64-v8a, armeabi-v7a, x86_64, x86, riscv64]", loader_job)
         self.assertNotIn("rust_target", loader_job)
         self.assertNotIn("cargo-ndk", loader_job)
+        self.assertIn(
+            "abi: [arm64-v8a, armeabi-v7a, x86_64, x86, riscv64]", zygisk_job
+        )
+        self.assertIn("--components zygisk", zygisk_job)
+        self.assertIn("stage-zygisk-${{ matrix.abi }}-${{ matrix.variant }}", zygisk_job)
+        self.assertNotIn("cargo-ndk", zygisk_job)
 
         self.assertIn("github.event_name == 'pull_request'", devkey_job)
         self.assertIn("github.event_name == 'merge_group'", devkey_job)
@@ -911,7 +967,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
 
         self.assertRegex(
             build_job,
-            r"needs:\s*\[[^\]]*\bcommon\b[^\]]*\bloader\b[^\]]*\bdaemon\b[^\]]*\bdevkey\b[^\]]*\]",
+            r"needs:\s*\[[^\]]*\bcommon\b[^\]]*\bloader\b[^\]]*\bdaemon\b[^\]]*\bzygisk\b[^\]]*\bdevkey\b[^\]]*\]",
         )
         self.assertIn("name: stage-devkey", build_job)
         self.assertIn("module/build/devkey/mazoku", build_job)
@@ -1296,7 +1352,7 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         rust_ldflags = znn.optimize.rust_flags(max_settings, "release", legacy=False)
         self.assertIn("-C link-arg=-Wl,--no-eh-frame-hdr", rust_ldflags)
 
-    def test_sepolicy_allows_memfd_dual_mapping_without_execmem_or_open(self):
+    def test_sepolicy_scopes_execmem_and_allows_memfd_dual_mapping(self):
         sepolicy = (ROOT / "module" / "src" / "sepolicy.rule").read_text(
             encoding="utf-8"
         )
@@ -1307,15 +1363,116 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
             for line in sepolicy.splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
+        allowed_execmem = {
+            "allow zygote zygote process execmem",
+            "allow system_server system_server process execmem",
+        }
         for rule in rules:
             self.assertNotIn("execmem", rule)
             self.assertNotRegex(rule, r"\bopen\b")
+        runtime = (ROOT / "module" / "src" / "post-fs-data.sh").read_text(
+            encoding="utf-8"
+        )
+        for rule in allowed_execmem:
+            self.assertIn(rule, runtime)
         self.assertIn(
             "allow domain tmpfs file { getattr map read write execute }", rules
         )
         self.assertIn(
             "allow domain domain memfd_file { getattr map read write execute }",
             rules,
+        )
+
+    def test_zygisk_component_build_and_libcxx_flag(self):
+        znn = load_module("znn_root_zygisk_component_test", ROOT / "build.py")
+        self.assertIn("zygisk", znn.OPTIONAL_COMPONENTS)
+        self.assertEqual(znn.selected_components("zygisk"), ["zygisk"])
+
+        recorded = []
+
+        def fake_run(cmd, cwd=None, env=None, prefix=None):
+            _ = cwd, env, prefix
+            recorded.append([str(part) for part in cmd])
+            return 0
+
+        opts = znn.parse_arguments(
+            [
+                "assembleRelease",
+                "--jobs",
+                "4",
+                "--components",
+                "loader,zygisk",
+                "--abis",
+                "arm64-v8a",
+                "--libcxx-aar",
+                "/fake/libcxx.aar",
+            ]
+        )
+        state = {"webui": True, "env": {}}
+        with (
+            mock.patch.object(znn, "run", side_effect=fake_run),
+            mock.patch.object(znn, "verify_versions"),
+        ):
+            znn.build_artifacts("release", opts, state)
+        self.assertEqual(len(recorded), 2)
+        zygisk_cmd = next(c for c in recorded if "zygisk" in c[1])
+        self.assertEqual(
+            zygisk_cmd[zygisk_cmd.index("--libcxx-aar") + 1],
+            "/fake/libcxx.aar",
+        )
+
+        recorded.clear()
+        opts_default = znn.parse_arguments(
+            [
+                "assembleRelease",
+                "--jobs",
+                "4",
+                "--abis",
+                "arm64-v8a",
+            ]
+        )
+        state = {"webui": True, "env": {}}
+        with (
+            mock.patch.object(znn, "run", side_effect=fake_run),
+            mock.patch.object(znn, "verify_versions"),
+            mock.patch.object(znn, "ensure_ephemeral_devkey", return_value=None),
+            mock.patch.object(znn, "MODULE_DIR", Path("/nonexistent-module-dir")),
+        ):
+            znn.build_artifacts("release", opts_default, state)
+        self.assertTrue(any("zygisk" in c[1] for c in recorded))
+
+    def test_module_package_required_artifacts_follow_selected_components(self):
+        mod_build = load_module(
+            "znn_module_required_components_test", ROOT / "module" / "build.py"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            abi = "arm64-v8a"
+            for path in (
+                base / "loader" / abi / "libzn_loader.so",
+                base / "daemon" / abi / "znnd",
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture")
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"ZNN_ABIS": abi, "ZNN_COMPONENTS": "loader,daemon"},
+                ),
+                mock.patch.object(
+                    mod_build.znn, "selected_abis", return_value=[abi]
+                ),
+                mock.patch.object(mod_build.znn, "loader_output", return_value=base / "loader"),
+                mock.patch.object(mod_build.znn, "daemon_output", return_value=base / "daemon"),
+                mock.patch.object(mod_build.znn, "zygisk_output", return_value=base / "zygisk"),
+            ):
+                artifacts = mod_build.required_artifacts("release")
+        self.assertEqual(
+            {relative for _, relative in artifacts},
+            {
+                Path("lib") / abi / "libzn_loader.so",
+                Path("bin") / abi / "znnd",
+            },
         )
 
 

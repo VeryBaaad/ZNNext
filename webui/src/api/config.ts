@@ -38,6 +38,12 @@ export interface HookConfig {
   hotUpdate: HookEngineEntry;
   pluginUpdates: HookEngineEntry;
   chainInlineHook: HookEngineEntry;
+  builtinZygisk: HookEngineEntry;
+  isolateZygoteNext: HookEngineEntry;
+  anonymousMemory: HookEngineEntry;
+  injectZygote: HookEngineEntry;
+  injectZygoteSecondary: HookEngineEntry;
+  denylistPolicy: HookEngineEntry;
 }
 
 export type HookKind =
@@ -51,7 +57,13 @@ export type HookKind =
   | "disable-zn"
   | "hot-update"
   | "plugin-updates"
-  | "chain-inline-hook";
+  | "chain-inline-hook"
+  | "builtin-zygisk"
+  | "isolate-zygote-next"
+  | "anonymous-memory"
+  | "inject-zygote"
+  | "inject-zygote-secondary"
+  | "denylist-policy";
 
 function isHookEngineEntry(value: unknown): value is HookEngineEntry {
   if (typeof value !== "object" || value === null) return false;
@@ -75,6 +87,12 @@ interface LegacyHookConfig {
   hotUpdate?: HookEngineEntry;
   pluginUpdates?: HookEngineEntry;
   chainInlineHook?: HookEngineEntry;
+  builtinZygisk?: HookEngineEntry;
+  isolateZygoteNext?: HookEngineEntry;
+  anonymousMemory?: HookEngineEntry;
+  injectZygote?: HookEngineEntry;
+  injectZygoteSecondary?: HookEngineEntry;
+  denylistPolicy?: HookEngineEntry;
 }
 
 const DEFAULT_DISABLE_ZN: HookEngineEntry = {
@@ -90,6 +108,31 @@ const DEFAULT_HOT_UPDATE: HookEngineEntry = {
 const DEFAULT_CHAIN_INLINE_HOOK: HookEngineEntry = {
   value: "false",
   options: ["true", "false"],
+};
+
+const DEFAULT_BUILTIN_ZYGISK: HookEngineEntry = {
+  value: "false",
+  options: ["true", "false"],
+};
+
+const DEFAULT_ISOLATE_ZYGOTE_NEXT: HookEngineEntry = {
+  value: "false",
+  options: ["true", "false"],
+};
+
+const DEFAULT_ANONYMOUS_MEMORY: HookEngineEntry = {
+  value: "false",
+  options: ["true", "false"],
+};
+
+const DEFAULT_INJECT_ZYGOTE: HookEngineEntry = {
+  value: "true",
+  options: ["true", "false"],
+};
+
+const DEFAULT_DENYLIST_POLICY: HookEngineEntry = {
+  value: "disabled",
+  options: ["disabled", "enforced", "umount_only"],
 };
 
 const DEFAULT_LINKER: HookEngineEntry = {
@@ -114,7 +157,19 @@ function isHookConfig(value: unknown): value is LegacyHookConfig {
     (config.pluginUpdates === undefined ||
       isHookEngineEntry(config.pluginUpdates)) &&
     (config.chainInlineHook === undefined ||
-      isHookEngineEntry(config.chainInlineHook))
+      isHookEngineEntry(config.chainInlineHook)) &&
+    (config.builtinZygisk === undefined ||
+      isHookEngineEntry(config.builtinZygisk)) &&
+    (config.isolateZygoteNext === undefined ||
+      isHookEngineEntry(config.isolateZygoteNext)) &&
+    (config.anonymousMemory === undefined ||
+      isHookEngineEntry(config.anonymousMemory)) &&
+    (config.injectZygote === undefined ||
+      isHookEngineEntry(config.injectZygote)) &&
+    (config.injectZygoteSecondary === undefined ||
+      isHookEngineEntry(config.injectZygoteSecondary)) &&
+    (config.denylistPolicy === undefined ||
+      isHookEngineEntry(config.denylistPolicy))
   );
 }
 
@@ -132,6 +187,12 @@ function parseHookConfig(raw: unknown): HookConfig {
     hotUpdate: raw.hotUpdate ?? DEFAULT_HOT_UPDATE,
     pluginUpdates: raw.pluginUpdates ?? DEFAULT_HOT_UPDATE,
     chainInlineHook: raw.chainInlineHook ?? DEFAULT_CHAIN_INLINE_HOOK,
+    builtinZygisk: raw.builtinZygisk ?? DEFAULT_BUILTIN_ZYGISK,
+    isolateZygoteNext: raw.isolateZygoteNext ?? DEFAULT_ISOLATE_ZYGOTE_NEXT,
+    anonymousMemory: raw.anonymousMemory ?? DEFAULT_ANONYMOUS_MEMORY,
+    injectZygote: raw.injectZygote ?? DEFAULT_INJECT_ZYGOTE,
+    injectZygoteSecondary: raw.injectZygoteSecondary ?? DEFAULT_INJECT_ZYGOTE,
+    denylistPolicy: raw.denylistPolicy ?? DEFAULT_DENYLIST_POLICY,
   };
 }
 

@@ -56,6 +56,14 @@ pub fn fork() -> io::Result<Forked> {
     }
 }
 
+pub fn pidfd_open(pid: Pid) -> io::Result<OwnedFd> {
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+}
+
 pub fn spawn_detached(executable: &Path, argument: &Path, state: Option<&[u8]>) -> io::Result<Pid> {
     let mut command = Command::new(executable);
     command

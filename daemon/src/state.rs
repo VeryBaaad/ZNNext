@@ -28,6 +28,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::builtin_zygisk::ZygoteRole;
 use crate::config;
 use crate::daemon::{Daemon, MODULE_ID, ModeReason, Tracking, VERSION};
 use crate::log::{loge, logi, logw};
@@ -282,11 +283,13 @@ impl Daemon {
     }
 
     fn prop_status_text(&mut self) -> String {
+        let zygote_status = self.zygote_status_text();
         let base = self.cached_base_prop_description();
         let text = if !self.state.status_reason.is_empty() {
             format!("[❌ {}]", self.state.status_reason)
         } else {
             let mut status = String::from("✅init");
+            status.push_str(&zygote_status);
             let (implementation, version) = root_implementation(&self.system.root);
             if !implementation.is_empty() {
                 let _ = write!(status, ", Root: ✅{implementation} ({version})");
@@ -302,6 +305,55 @@ impl Daemon {
         } else {
             format!("{text} {base}")
         }
+    }
+
+    fn zygote_status_text(&self) -> String {
+        let settings = config::effective();
+        if settings.builtin_zygisk != config::BUILTIN_ZYGISK_TRUE {
+            return String::new();
+        }
+        let mut status = String::new();
+        for role in [ZygoteRole::Primary, ZygoteRole::Secondary] {
+            let abi = match role {
+                ZygoteRole::Primary => crate::system::runtime_abi(),
+                ZygoteRole::Secondary => {
+                    let Some(abi) = crate::system::secondary_abi() else {
+                        continue;
+                    };
+                    abi
+                }
+            };
+            let is_64 = role == ZygoteRole::Primary && cfg!(target_pointer_width = "64");
+            let injection_expected = match role {
+                ZygoteRole::Primary => settings.inject_zygote == config::INJECT_ZYGOTE_TRUE,
+                ZygoteRole::Secondary => {
+                    settings.inject_zygote_secondary == config::INJECT_ZYGOTE_TRUE
+                }
+            };
+            let (inline_engine, _) = settings.engines_for(is_64);
+            if !injection_expected
+                || inline_engine == "disable"
+                || !self.verified.has_zygisk(is_64)
+                || !crate::builtin_zygisk::has_modules_for_abi(abi)
+            {
+                continue;
+            }
+            let entry = &self.zygotes[role.index()];
+            let Some(pid) = entry.pid else {
+                continue;
+            };
+            if !procfs::same_process(pid, entry.start_ticks) {
+                continue;
+            }
+            let injected = entry.injected;
+            let _ = write!(
+                status,
+                ", {}{}",
+                if injected { "✅" } else { "❌" },
+                role.label()
+            );
+        }
+        status
     }
 
     fn cached_base_prop_description(&mut self) -> String {

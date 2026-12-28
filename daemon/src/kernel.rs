@@ -372,6 +372,7 @@ impl Daemon {
                 self.ignored.remove(&pid);
                 self.deferred.remove(&pid);
                 self.recheck.remove(&pid);
+                self.zygote_next_attempts.remove(&pid);
                 return;
             }
             EventKind::Exec => {}
@@ -411,9 +412,13 @@ impl Daemon {
             return;
         }
         let exec_path = event.filename.as_deref().filter(|name| !name.is_empty());
-        let is_target = crate::targets::matches(&self.targets, &exe)
-            || exec_path.is_some_and(|name| crate::targets::matches(&self.targets, name));
+        let is_target = crate::targets::matches_process(&self.targets, &exe, pid)
+            || exec_path
+                .is_some_and(|name| crate::targets::matches_process(&self.targets, name, pid));
         if !is_target {
+            if self.request_zygote_next_isolation(pid, &exe) {
+                return;
+            }
             self.ignored.insert(pid, 0);
             return;
         }
@@ -435,7 +440,7 @@ impl Daemon {
     fn defer_recheck(&mut self, pid: Pid, exec_path: Option<&str>) {
         let exec_path = exec_path.filter(|name| !name.is_empty());
         if let Some(path) = exec_path
-            && !crate::targets::matches(&self.targets, path)
+            && !crate::targets::matches_process(&self.targets, path, pid)
         {
             self.ignored.insert(pid, 0);
             return;

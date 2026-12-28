@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use crate::builtin_zygisk::{self, ZygoteStatus};
 use crate::config;
 use crate::log::{loge, logi, logw};
 use crate::mode::{Candidate, InitCoord, RECONCILE_STARTUP_MS};
@@ -141,12 +142,15 @@ pub struct Daemon {
     pub requested_mode: String,
     pub mode_reason: Option<ModeReason>,
     pub init_coord: Option<InitCoord>,
+    pub zygotes: [ZygoteStatus; 2],
+    pub deny: crate::denylist::DenyManager,
     pub hot_update: bool,
     pub hot_update_checked: Option<(String, u64)>,
     pub hot_update_failed_attempts: u32,
     pub tracees: HashMap<Pid, Tracee>,
     pub pending_fork_children: HashMap<Pid, u64>,
     pub recently_detached_children: HashMap<Pid, u64>,
+    pub zygote_next_attempts: HashMap<Pid, u64>,
     pub done: HashSet<Pid>,
     pub done_exec: HashMap<Pid, DoneExec>,
     pub ignored: HashMap<Pid, u64>,
@@ -221,12 +225,15 @@ impl Daemon {
             requested_mode: requested_mode.clone(),
             mode_reason: None,
             init_coord: None,
+            zygotes: [ZygoteStatus::default(), ZygoteStatus::default()],
+            deny: crate::denylist::DenyManager::new(),
             hot_update,
             hot_update_checked: None,
             hot_update_failed_attempts: 0,
             tracees: HashMap::new(),
             pending_fork_children: HashMap::new(),
             recently_detached_children: HashMap::new(),
+            zygote_next_attempts: HashMap::new(),
             done: HashSet::new(),
             done_exec: HashMap::new(),
             ignored: HashMap::new(),
@@ -251,6 +258,11 @@ impl Daemon {
         };
 
         daemon.system = system::collect();
+        daemon.deny.refresh(
+            &daemon.system,
+            daemon.verified.has_zygisk(true) || daemon.verified.has_zygisk(false),
+            true,
+        );
         daemon.check_loaders();
         crate::update::log_status();
         signal::set_handler(signal::SIGCHLD, on_sigchld);
@@ -263,6 +275,7 @@ impl Daemon {
 
         daemon.collect_targets();
         daemon.refresh_inotify_watches();
+        daemon.zygotes = builtin_zygisk::discover_zygote_status();
         if let Some(bytes) = handoff {
             daemon.restore_state(bytes);
         }
@@ -360,6 +373,14 @@ impl Daemon {
                 self.config_stamp = stamp;
                 if rescan || config_changed {
                     self.reload_settings();
+                    self.state.dirty = true;
+                }
+                if config_changed {
+                    self.deny.refresh(
+                        &self.system,
+                        self.verified.has_zygisk(true) || self.verified.has_zygisk(false),
+                        true,
+                    );
                 }
                 self.collect_targets();
                 self.refresh_inotify_watches();
@@ -427,6 +448,12 @@ impl Daemon {
                 .is_none_or(|last_rescan| now.saturating_sub(last_rescan) >= housekeeping_interval)
             {
                 self.collect_targets();
+                self.deny.refresh(
+                    &self.system,
+                    self.verified.has_zygisk(true) || self.verified.has_zygisk(false),
+                    false,
+                );
+                self.prune_zygote_status();
                 self.refresh_inotify_watches();
                 self.last_rescan_ms = Some(now);
                 if self.mode == Tracking::Kernel
@@ -442,6 +469,8 @@ impl Daemon {
                     .retain(|_, seen_at| now.saturating_sub(*seen_at) < PENDING_FORK_TTL_MS);
                 self.recently_detached_children
                     .retain(|_, seen_at| now.saturating_sub(*seen_at) < PENDING_FORK_TTL_MS);
+                self.zygote_next_attempts
+                    .retain(|pid, ticks| procfs::same_process(*pid, Some(*ticks)));
                 self.maybe_hot_update();
             }
 
@@ -679,6 +708,19 @@ impl Daemon {
                 start_ticks: procfs::start_time_ticks(pid),
             },
         );
+        if let Some(role) = builtin_zygisk::zygote_role(pid, exe) {
+            let status = &mut self.zygotes[role.index()];
+            let start_ticks = procfs::start_time_ticks(pid);
+            if status.pid != Some(pid)
+                || status.injected != injected
+                || status.start_ticks != start_ticks
+            {
+                status.pid = Some(pid);
+                status.injected = injected;
+                status.start_ticks = start_ticks;
+                self.state.dirty = true;
+            }
+        }
     }
 
     pub(crate) fn clear_done(&mut self, pid: Pid) {

@@ -137,4 +137,9 @@ const backend::PltBackendVtable* acquirePltBackend() {
   return pltSlot().acquire(t_acquiring_plt);
 }
 
+void releaseHookEngines() {
+  inlineSlot().release();
+  pltSlot().release();
+}
+
 }  // namespace znn::hook

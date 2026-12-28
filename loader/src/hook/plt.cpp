@@ -411,4 +411,26 @@ bool pltHook(void* base, const char* symbol, void* replacement,
   return vtable->hook(&target, symbol, replacement, original);
 }
 
+bool gotRestore(void* base, const char* symbol, void* expected,
+                void* original) {
+  if (!base || !symbol || !symbol[0] || !expected || !original) return false;
+  const uintptr_t b = reinterpret_cast<uintptr_t>(base);
+  const auto maps = process::parseMaps("self");
+  const process::MapEntry* hit = findMapping(maps, b);
+  ElfTarget elf;
+  if (!hit || !resolveElfTarget(maps, *hit, b, &elf)) return false;
+  const elfscan::ImageScanResult scan =
+      elfscan::inspectSymbolSlots(elf.header, elf.load_bias, symbol);
+  if (!scan.valid_elf || scan.slots.size() != scan.values.size()) return false;
+
+  std::vector<uintptr_t> slots;
+  slots.reserve(scan.slots.size());
+  for (size_t i = 0; i < scan.slots.size(); ++i) {
+    if (scan.values[i] == expected) slots.push_back(scan.slots[i]);
+  }
+  if (slots.empty()) return false;
+  return process::patchGotSlots(slots.data(), slots.size(), original, true,
+                                expected, true, nullptr);
+}
+
 }  // namespace znn::hook

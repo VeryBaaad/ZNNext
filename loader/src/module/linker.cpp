@@ -24,10 +24,13 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <link.h>
+#include <linux/memfd.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <mutex>
@@ -50,6 +53,8 @@ extern const unsigned char znn_yuki_backend_end[];
 namespace znn::module::linker {
 namespace {
 
+std::atomic<bool> anonymous_memory{false};
+
 struct DynamicState {
   void* handle = nullptr;
 };
@@ -57,16 +62,16 @@ struct DynamicState {
 #if defined(ZNN_HAS_CSOLOADER)
 struct CsoState {
   csoloader loader{};
-  int fd = -1;
 };
 #endif
 
 #if defined(ZNN_HAS_YUKILINKER)
-using YukiOpenFn = void* (*)(int, const char*);
+using YukiOpenFn = void* (*)(int, const char*, int);
 using YukiSymbolFn = void* (*)(void*, const char*);
 using YukiCloseFn = int (*)(void*);
 using YukiForkFn = void (*)();
 using YukiAfterForkFn = void (*)(int);
+using YukiShutdownFn = int (*)();
 
 struct YukiApi {
   void* library = nullptr;
@@ -75,6 +80,7 @@ struct YukiApi {
   YukiCloseFn close = nullptr;
   YukiForkFn prepare_fork = nullptr;
   YukiAfterForkFn after_fork = nullptr;
+  YukiShutdownFn shutdown = nullptr;
 };
 
 struct YukiState {
@@ -213,6 +219,8 @@ bool loadYukiApi() {
       dlsym(library, "znn_yukilinker_prepare_fork"));
   api.after_fork = reinterpret_cast<YukiAfterForkFn>(
       dlsym(library, "znn_yukilinker_after_fork"));
+  api.shutdown = reinterpret_cast<YukiShutdownFn>(
+      dlsym(library, "znn_yukilinker_shutdown"));
   if (!api.open || !api.symbol || !api.close || !api.prepare_fork ||
       !api.after_fork) {
     LOGE("YukiLinker backend is missing an entry point");
@@ -279,16 +287,9 @@ bool Library::load(int fd, const char* path, Backend backend) {
 #if defined(ZNN_HAS_CSOLOADER)
   if (backend == Backend::CSOLoader) {
     auto* state = new CsoState();
-    state->fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
-    if (state->fd < 0) {
-      delete state;
-      LOGW("CSOLoader cannot duplicate %s; using Dynamic Linker", path);
-      return load(fd, path, Backend::Dynamic);
-    }
     char proc_path[64];
-    snprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", state->fd);
+    snprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", fd);
     if (!csoloader_load(&state->loader, proc_path)) {
-      ::close(state->fd);
       delete state;
       LOGE("CSOLoader failed to load %s", path);
       LOGW("CSOLoader is not usable for %s; using Dynamic Linker", path);
@@ -311,7 +312,7 @@ bool Library::load(int fd, const char* path, Backend backend) {
       return load(fd, path, Backend::Dynamic);
     }
     auto* state = new YukiState();
-    state->handle = yukiApi().open(fd, path);
+    state->handle = yukiApi().open(fd, path, anonymous_memory.load() ? 0 : 1);
     if (!state->handle) {
       delete state;
       LOGE("YukiLinker failed to load %s", path);
@@ -363,7 +364,6 @@ void Library::close() {
   else if (backend_ == Backend::CSOLoader) {
     auto* state = static_cast<CsoState*>(state_);
     csoloader_unload(&state->loader);
-    if (state->fd >= 0) ::close(state->fd);
     delete state;
   }
 #endif
@@ -381,6 +381,10 @@ void Library::close() {
   state_ = nullptr;
 }
 
+void setAnonymousMemory(bool enabled) {
+  anonymous_memory.store(enabled, std::memory_order_relaxed);
+}
+
 void prepareFork() {
 #if defined(ZNN_HAS_YUKILINKER)
   if (yukiApi().prepare_fork) yukiApi().prepare_fork();
@@ -396,6 +400,32 @@ void parentFork() {
 void childFork() {
 #if defined(ZNN_HAS_YUKILINKER)
   if (yukiApi().after_fork) yukiApi().after_fork(1);
+#endif
+}
+
+bool hasRetainedYukiStates() {
+#if defined(ZNN_HAS_YUKILINKER)
+  std::lock_guard<std::mutex> lock(retainedYukiMutex());
+  return !retainedYukiStates().empty();
+#else
+  return false;
+#endif
+}
+
+bool shutdownYukiBackend() {
+#if defined(ZNN_HAS_YUKILINKER)
+  std::lock_guard<std::mutex> lock(yukiMutex());
+  YukiApi& api = yukiApi();
+  if (!api.library) return true;
+  retryRetainedYukiStates();
+  if (hasRetainedYukiStates()) return false;
+  if (!api.shutdown) return false;
+  if (!api.shutdown()) return false;
+  dlclose(api.library);
+  api = YukiApi{};
+  return true;
+#else
+  return true;
 #endif
 }
 

@@ -29,6 +29,10 @@ export const ru: Dictionary = {
   "plugins.checkFailed": "Не удалось проверить обновления плагина.",
 
   "plugins.title": "Плагины",
+  "plugins.name": "Название",
+  "plugins.library": "Библиотека",
+  "plugins.license": "Лицензия",
+  "plugins.repository": "Репозиторий",
   "plugins.empty": "Плагины перехвата не установлены.",
   "plugins.update": "Обновить",
   "plugins.updating": "Обновление…",
@@ -43,6 +47,25 @@ export const ru: Dictionary = {
   "config.chainInlineHook": "Цепочка Inline Hook (экспериментально)",
   "config.chainInlineHook.true": "Включено",
   "config.chainInlineHook.false": "Выключено",
+  "config.builtinZygisk": "Встроенный Zygisk (экспериментально)",
+  "config.builtinZygisk.true": "Включено",
+  "config.builtinZygisk.false": "Выключено",
+  "config.isolateZygoteNext": "Изолировать точки монтирования Zygote Next",
+  "config.isolateZygoteNext.true": "Включено",
+  "config.isolateZygoteNext.false": "Выключено",
+  "config.anonymousMemory": "Анонимная память (экспериментально)",
+  "config.anonymousMemory.true": "Включено",
+  "config.anonymousMemory.false": "Выключено",
+  "config.denylistPolicy": "Политика Denylist",
+  "config.denylistPolicy.disabled": "Отключено",
+  "config.denylistPolicy.enforced": "Принудительно",
+  "config.denylistPolicy.umount_only": "Только размонтирование",
+  "config.injectZygote": "Внедрение в основной zygote",
+  "config.injectZygote.true": "Включено",
+  "config.injectZygote.false": "Выключено",
+  "config.injectZygoteSecondary": "Внедрение во вторичный zygote",
+  "config.injectZygoteSecondary.true": "Включено",
+  "config.injectZygoteSecondary.false": "Выключено",
   "refresh.section.plugins": "список плагинов",
 
   "topbar.themeLabel": "Тема оформления",
@@ -64,6 +87,7 @@ export const ru: Dictionary = {
   "refresh.section.status": "статус",
   "refresh.section.system": "сведения о системе",
   "refresh.section.modules": "список модулей",
+  "refresh.section.zygiskModules": "список модулей Zygisk",
   "refresh.section.config": "настройки",
 
   "status.active": "Активно",
@@ -77,7 +101,8 @@ export const ru: Dictionary = {
   "zn.stopped": "Не работает",
   "zn.daemon": "Демон",
   "zn.modules.title": "Модули ZN ({n})",
-  "zn.modules.empty": "Нет модулей ZN",
+  "zygisk.modules.title": "Модули Zygisk ({n})",
+  "zygisk.abi": "ABI {n} бит",
   "zn.credit": "Designed by Mufanc, 5ec1cff & VeryBaaad",
 
   "info.version": "Версия",
@@ -103,7 +128,6 @@ export const ru: Dictionary = {
   "modules.failedTitle": "Записи о сбоях загрузки",
   "modules.failedBanner":
     "В списке модулей есть записи о сбоях загрузки ({n}).",
-  "modules.noModules": "Нет модулей",
   "modules.noProcesses": "Нет процессов",
   "modules.control": "Загрузка модуля",
   "modules.enable": "Включить загрузку модуля",
@@ -192,6 +216,8 @@ export const ru: Dictionary = {
   "diagnostics.historyEmpty": "Недавних загрузок библиотек нет.",
   "diagnostics.historyLoaded": "Загружена",
   "diagnostics.historyLoadFailed": "Ошибка загрузки",
+  "zygisk.companionFdLeak":
+    "Модуль Zygisk оставил открытым дескриптор companion-процесса. Он закрыт автоматически.",
 
   "footer.github": "Github",
 };

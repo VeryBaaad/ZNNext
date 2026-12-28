@@ -177,6 +177,26 @@ html[data-znn-ui="miuix"] body {
   position: relative;
 }
 
+.znn-miuix .miuix-zygisk-abi-badge {
+  display: inline-grid;
+  min-width: 28px;
+  height: 24px;
+  padding-inline: 7px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--m-color-secondary-container);
+  color: var(--m-color-on-surface);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.znn-miuix .miuix-zygisk-abis {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .znn-miuix .miuix-chevron {
   display: inline-flex;
   color: var(--m-color-on-surface-variant-actions);

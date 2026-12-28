@@ -167,6 +167,14 @@ size_t directChannelName(uint32_t nonce, uint32_t index, char* out) {
   return static_cast<size_t>(written) + 1;
 }
 
+size_t directoryChannelName(uint32_t nonce, char* out) {
+  out[0] = '\0';
+  const int written =
+      snprintf(out + 1, kChannelNameMax - 1, "znn.d.%08x", nonce);
+  if (written <= 0) return 1;
+  return static_cast<size_t>(written) + 1;
+}
+
 bool channelUsable(int fd) {
   if (fd < 0) return false;
   if (fcntl(fd, F_GETFD) < 0) return false;
@@ -267,6 +275,88 @@ int connectCompanionChannel(uint32_t nonce, uint32_t index,
 
   applySendTimeout(fd, 0);
   return fd;
+}
+
+int connectModuleDirChannel(uint32_t nonce, uint32_t index,
+                            const uint8_t* token) {
+  if (!token) return -1;
+  struct sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  const size_t name_len = directoryChannelName(nonce, addr.sun_path);
+  const socklen_t addr_len =
+      static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + name_len);
+
+  constexpr int kRetryBudgetMs = 1500;
+  const int64_t retry_deadline = monotonicNowMs() + kRetryBudgetMs;
+  int fd = -1;
+  int last_err = 0;
+  for (;;) {
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    const int64_t rem = retry_deadline - monotonicNowMs();
+    if (rem <= 0) {
+      close(fd);
+      return -1;
+    }
+    const int attempt_timeout = static_cast<int>(
+        rem < kChannelSendTimeoutMs ? rem : kChannelSendTimeoutMs);
+    if (connectWithDeadline(fd, reinterpret_cast<const sockaddr*>(&addr),
+                            addr_len, attempt_timeout, &last_err)) {
+      break;
+    }
+    close(fd);
+    fd = -1;
+    if ((last_err == ECONNREFUSED || last_err == ENOENT ||
+         last_err == EAGAIN) &&
+        monotonicNowMs() < retry_deadline) {
+      struct timespec req{0, 10 * 1000 * 1000};
+      nanosleep(&req, nullptr);
+      continue;
+    }
+    return -1;
+  }
+  if (!isRootPeer(fd)) {
+    close(fd);
+    return -1;
+  }
+  applySendTimeout(fd, kChannelSendTimeoutMs);
+  size_t offset = 0;
+  while (offset < kCompanionTokenBytes) {
+    const ssize_t n =
+        send(fd, token + offset, kCompanionTokenBytes - offset, MSG_NOSIGNAL);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) {
+      close(fd);
+      return -1;
+    }
+    offset += static_cast<size_t>(n);
+  }
+  const uint32_t module_index = index;
+  offset = 0;
+  const auto* bytes = reinterpret_cast<const uint8_t*>(&module_index);
+  while (offset < sizeof(module_index)) {
+    const ssize_t n =
+        send(fd, bytes + offset, sizeof(module_index) - offset, MSG_NOSIGNAL);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) {
+      close(fd);
+      return -1;
+    }
+    offset += static_cast<size_t>(n);
+  }
+  if (!waitReadable(fd, kChannelAcceptTimeoutMs)) {
+    close(fd);
+    return -1;
+  }
+  uint8_t command = 0;
+  int directory_fd = -1;
+  if (!recvFrame(fd, &command, &directory_fd)) {
+    close(fd);
+    if (directory_fd >= 0) close(directory_fd);
+    return -1;
+  }
+  close(fd);
+  return directory_fd;
 }
 
 int bindChannel(uint32_t nonce, uint32_t index) {

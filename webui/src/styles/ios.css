@@ -196,6 +196,17 @@ html[data-znn-ui="ios"] body {
   white-space: nowrap;
 }
 
+.ios-zygisk-abis {
+  display: flex;
+  gap: 4px;
+}
+
+.ios-zygisk-abis .ios-chip.k-chip {
+  min-width: 28px;
+  justify-content: center;
+  padding-inline: 7px;
+}
+
 .znn-ios .ios-module-item > button svg {
   transition: transform 200ms ease;
 }

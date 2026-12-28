@@ -22,12 +22,15 @@
 
 #![allow(unsafe_code)]
 
+pub mod deny;
 pub mod dlfcn;
 pub mod fanotify;
 pub mod fs;
 pub mod inotify;
+pub mod ksu;
 pub mod log;
 pub mod memfd;
+pub mod mount;
 pub mod netlink;
 pub mod page;
 pub mod poll;

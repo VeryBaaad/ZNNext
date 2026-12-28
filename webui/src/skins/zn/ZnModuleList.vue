@@ -22,16 +22,21 @@
 
 import { ref } from "vue";
 
-import { moduleStatusKey, type ZnnModule } from "../../api/modules";
+import {
+  moduleStatusKey,
+  type ModuleEntry,
+  type ZnnModule,
+} from "../../api/modules";
 import CopyFailure from "../../components/CopyFailure.vue";
 import MissingLibraryList from "../../components/MissingLibraryList.vue";
 import { useAppActions } from "../../composables/app-actions";
 import { t } from "../../i18n";
 import { formatFailureMetadata } from "../../util/failure-metadata";
+import { zygiskAbiLabels, zygiskDetails } from "../../util/zygisk-module";
 import ZnTag from "./ZnTag.vue";
 import ZnSwitch from "./ZnSwitch.vue";
 
-const props = defineProps<{ modules: ZnnModule[] }>();
+const props = defineProps<{ modules: ModuleEntry[] }>();
 const actions = useAppActions();
 const toggling = ref(new Set<string>());
 const failure = ref("");
@@ -108,11 +113,7 @@ async function toggleModule(
 </script>
 
 <template>
-  <div v-if="props.modules.length === 0" class="zn-empty-line">
-    {{ t("zn.modules.empty") }}
-  </div>
-
-  <div v-else class="zn-module-list">
+  <div class="zn-module-list">
     <p v-if="failure" class="zn-module-error" role="alert">{{ failure }}</p>
     <div v-for="module in props.modules" :key="module.id" class="zn-module">
       <button
@@ -125,7 +126,17 @@ async function toggleModule(
         <span class="zn-module-name" :title="`${module.name} (${module.id})`">
           {{ module.name }}
         </span>
-        <span class="zn-module-tags">
+        <span v-if="'abis' in module" class="zn-module-tags">
+          <ZnTag
+            v-for="label in zygiskAbiLabels(module)"
+            :key="label"
+            :aria-label="t('zygisk.abi', { n: label })"
+            tone="info"
+            small
+            >{{ label }}</ZnTag
+          >
+        </span>
+        <span v-else class="zn-module-tags">
           <ZnTag
             v-if="moduleStatusKey(module)"
             class="zn-module-status"
@@ -148,101 +159,114 @@ async function toggleModule(
       </button>
 
       <div v-if="expanded.has(module.id)" class="zn-module-body">
-        <div class="zn-proc-row">
-          <span>{{ t("modules.control") }}</span>
-          <ZnSwitch
-            :model-value="module.disabled !== true"
-            :disabled="toggling.has(module.id) || !canControl(module)"
-            :label="t(module.disabled ? 'modules.enable' : 'modules.disable')"
-            @update:model-value="toggleModule(module, $event)"
-          />
-        </div>
-        <div
-          v-for="declaration in module.declarations"
-          :key="`${module.id}:${declaration.library}:${declaration.service}`"
-          class="zn-proc-row"
-        >
-          <span class="zn-proc-name"
-            >{{ declaration.library }} · {{ declaration.service }}</span
-          >
-          <ZnSwitch
-            :model-value="declaration.enabled"
-            :disabled="!canControl(module)"
-            :label="
-              declaration.enabled ? t('modules.disable') : t('modules.enable')
-            "
-            @update:model-value="
-              toggleDeclaration(
-                module,
-                declaration.library,
-                declaration.service,
-                $event,
-              )
-            "
-          />
-          <button
-            class="zn-status-bugreport"
-            type="button"
-            @click.stop="
-              reloadDeclaration(
-                module,
-                declaration.library,
-                declaration.service,
-              )
-            "
-          >
-            {{ t("modules.reload") }}
-          </button>
-        </div>
-        <div v-if="module.version" class="zn-proc-row">
-          <span>{{ t("info.version") }}</span>
-          <span class="zn-field-value">{{ module.version }}</span>
-        </div>
-        <MissingLibraryList
-          v-if="module.missingLibraries?.length"
-          :libraries="module.missingLibraries"
-        />
-        <div
-          v-if="!moduleStatusKey(module) && module.processes.length === 0"
-          class="zn-empty-line"
-        >
-          {{ t("modules.noProcesses") }}
-        </div>
-        <div
-          v-for="process in module.processes"
-          :key="process.pid"
-          class="zn-proc-row"
-        >
-          <span class="zn-proc-name" :title="process.name">{{
-            basename(process.name)
-          }}</span>
-          <span class="zn-proc-meta">pid={{ process.pid }}</span>
-        </div>
-
-        <template v-if="failures(module) > 0">
-          <div class="zn-proc-section">{{ t("modules.failedTitle") }}</div>
+        <template v-if="'abis' in module">
           <div
-            v-for="failure in module.failed ?? []"
-            :key="`${failure.name}-${failure.reason}`"
-            class="zn-proc-row zn-proc-failed"
+            v-for="field in zygiskDetails(module)"
+            :key="field.label"
+            class="zn-proc-row"
           >
-            <span class="zn-proc-name" :title="failure.name">{{
-              basename(failure.name)
+            <span>{{ field.label }}</span>
+            <span class="zn-field-value">{{ field.value }}</span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="zn-proc-row">
+            <span>{{ t("modules.control") }}</span>
+            <ZnSwitch
+              :model-value="module.disabled !== true"
+              :disabled="toggling.has(module.id) || !canControl(module)"
+              :label="t(module.disabled ? 'modules.enable' : 'modules.disable')"
+              @update:model-value="toggleModule(module, $event)"
+            />
+          </div>
+          <div
+            v-for="declaration in module.declarations"
+            :key="`${module.id}:${declaration.library}:${declaration.service}`"
+            class="zn-proc-row"
+          >
+            <span class="zn-proc-name"
+              >{{ declaration.library }} · {{ declaration.service }}</span
+            >
+            <ZnSwitch
+              :model-value="declaration.enabled"
+              :disabled="!canControl(module)"
+              :label="
+                declaration.enabled ? t('modules.disable') : t('modules.enable')
+              "
+              @update:model-value="
+                toggleDeclaration(
+                  module,
+                  declaration.library,
+                  declaration.service,
+                  $event,
+                )
+              "
+            />
+            <button
+              class="zn-status-bugreport"
+              type="button"
+              @click.stop="
+                reloadDeclaration(
+                  module,
+                  declaration.library,
+                  declaration.service,
+                )
+              "
+            >
+              {{ t("modules.reload") }}
+            </button>
+          </div>
+          <div v-if="module.version" class="zn-proc-row">
+            <span>{{ t("info.version") }}</span>
+            <span class="zn-field-value">{{ module.version }}</span>
+          </div>
+          <MissingLibraryList
+            v-if="module.missingLibraries?.length"
+            :libraries="module.missingLibraries"
+          />
+          <div
+            v-if="!moduleStatusKey(module) && module.processes.length === 0"
+            class="zn-empty-line"
+          >
+            {{ t("modules.noProcesses") }}
+          </div>
+          <div
+            v-for="process in module.processes"
+            :key="process.pid"
+            class="zn-proc-row"
+          >
+            <span class="zn-proc-name" :title="process.name">{{
+              basename(process.name)
             }}</span>
-            <div class="zn-proc-meta">
-              <div :title="failure.reason">{{ failure.reason }}</div>
-              <small
-                v-if="
-                  failure.pid !== undefined || failure.lastSeenMs !== undefined
-                "
-              >
-                {{ formatFailureMetadata(failure) }}
-              </small>
-              <div>
-                <CopyFailure :module="module" :failure="failure" />
+            <span class="zn-proc-meta">pid={{ process.pid }}</span>
+          </div>
+
+          <template v-if="failures(module) > 0">
+            <div class="zn-proc-section">{{ t("modules.failedTitle") }}</div>
+            <div
+              v-for="failure in module.failed ?? []"
+              :key="`${failure.name}-${failure.reason}`"
+              class="zn-proc-row zn-proc-failed"
+            >
+              <span class="zn-proc-name" :title="failure.name">{{
+                basename(failure.name)
+              }}</span>
+              <div class="zn-proc-meta">
+                <div :title="failure.reason">{{ failure.reason }}</div>
+                <small
+                  v-if="
+                    failure.pid !== undefined ||
+                    failure.lastSeenMs !== undefined
+                  "
+                >
+                  {{ formatFailureMetadata(failure) }}
+                </small>
+                <div>
+                  <CopyFailure :module="module" :failure="failure" />
+                </div>
               </div>
             </div>
-          </div>
+          </template>
         </template>
       </div>
     </div>

@@ -23,11 +23,13 @@
 #![deny(unsafe_code)]
 mod arch;
 mod backends;
+mod builtin_zygisk;
 mod companion;
 mod config;
 mod config_diff;
 mod ctl;
 mod daemon;
+mod denylist;
 mod elf;
 mod fileio;
 mod handoff;
@@ -43,6 +45,7 @@ mod mazoku;
 mod mode;
 mod module_control;
 mod module_diagnostics;
+mod mount_info;
 mod paths;
 mod plan;
 mod plugins;
@@ -58,6 +61,8 @@ mod trace;
 mod update;
 mod zn;
 mod zn_control;
+mod zygote_next;
+mod zygote_next_attach;
 
 fn main() {
     if std::env::args_os()
@@ -118,5 +123,5 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    daemon::Daemon::new(module_dir, handoff.as_deref(), verified).run();
+    crate::daemon::Daemon::new(module_dir, handoff.as_deref(), verified).run();
 }

@@ -29,6 +29,52 @@ pub struct Poller {
     fds: Vec<libc::pollfd>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchEvent {
+    MountChanged,
+    TargetExited,
+    Timeout,
+}
+
+pub fn watch_mount_and_target(
+    mountinfo_fd: RawFd,
+    target_fd: Option<RawFd>,
+    timeout_ms: i32,
+) -> io::Result<WatchEvent> {
+    let mut fds = [
+        libc::pollfd {
+            fd: mountinfo_fd,
+            events: libc::POLLPRI,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: target_fd.unwrap_or(-1),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    loop {
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        if rc < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if rc == 0 {
+            return Ok(WatchEvent::Timeout);
+        }
+        if fds[1].revents != 0 {
+            return Ok(WatchEvent::TargetExited);
+        }
+        if fds[0].revents != 0 {
+            return Ok(WatchEvent::MountChanged);
+        }
+        return Ok(WatchEvent::Timeout);
+    }
+}
+
 impl Default for Poller {
     fn default() -> Self {
         Self::new()
@@ -166,5 +212,13 @@ mod tests {
     fn ignores_negative_descriptors() {
         assert_eq!(poll_readable(&[-1, -42], 0).unwrap(), Vec::<RawFd>::new());
         assert!(!poll_writable(-1, 0).unwrap());
+    }
+
+    #[test]
+    fn mount_watch_times_out_without_descriptors() {
+        assert_eq!(
+            watch_mount_and_target(-1, None, 1).unwrap(),
+            WatchEvent::Timeout
+        );
     }
 }
