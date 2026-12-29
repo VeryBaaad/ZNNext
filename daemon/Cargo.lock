@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "daemon"
-version = "3.3.1"
+version = "3.3.2"
 dependencies = [
  "aya",
  "clap",
@@ -656,7 +656,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zygisk"
-version = "3.3.1"
+version = "3.3.2"
 dependencies = [
  "object 0.41.1",
  "serde",
