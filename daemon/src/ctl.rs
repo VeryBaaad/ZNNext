@@ -59,7 +59,7 @@ const STOP_ATTEMPTS: u32 = 600;
 
 const START_TIMEOUT: Duration = Duration::from_secs(4);
 
-const USAGE: &str = "usage: znnd --ctl <status|system|modules|zygisk-modules|backends|plugins|plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>]|has-zygisk-modules <ABI>|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook|builtin-zygisk|isolate-zygote-next|anonymous-memory|inject-zygote|inject-zygote-secondary|denylist-policy> <value>|znmod <enable|disable|reload> <MODULE[:LIB]> [SERVICE]|apply-zn [wait]|start|restart|rescan|exit>";
+const USAGE: &str = "usage: znnd --ctl <status|system|modules|zygisk-modules|backends|plugins|plugin-install <FILE> [<REPOSITORY> <ABI> <LIB> <VERSION_CODE>]|has-zygisk-modules <ABI>|update-check|safe-boot <status|arm|cancel|enable ID>|config|config-export|config-diff [JSON]|config-import [JSON]|config-reset|config-undo|config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook|builtin-zygisk|isolate-zygote-next|anonymous-memory|inject-zygote|inject-zygote-secondary|denylist-policy> <value>|znmod <enable|disable|reload> <MODULE[:LIB]> [SERVICE]|apply-zn [wait]|start|late-load|restart|rescan|exit>";
 
 const CONFIG_SET_USAGE: &str = "usage: znnd --ctl config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook|builtin-zygisk|isolate-zygote-next|anonymous-memory|inject-zygote|inject-zygote-secondary|denylist-policy> <value>";
 const PLUGIN_INSTALL_USAGE: &str =
@@ -90,7 +90,7 @@ pub fn command() -> ClapCommand {
                        config-diff [JSON] and config-import [JSON] (default to stdin), \
                        config-reset (restore device defaults), config-undo (undo the last change), \
                        config-set <inline|inline32|plt|plt32|mode|linker|debugdata|disable-zn|hot-update|plugin-updates|chain-inline-hook|builtin-zygisk|isolate-zygote-next|anonymous-memory|inject-zygote|inject-zygote-secondary|denylist-policy> \
-                       <value>, apply-zn [wait], start, restart, rescan or exit.",
+                       <value>, apply-zn [wait], start, late-load (KernelSU stage), restart, rescan or exit.",
                 ),
         )
         .arg(
@@ -176,6 +176,7 @@ pub fn ctl_main(arguments: &[String]) -> i32 {
             config_result(config_snapshot(command, arguments))
         }
         "apply-zn" => apply_zn(arguments),
+        "late-load" if arguments.is_empty() => config_result(crate::late_load::run().map(|()| 0)),
         "znmod" => znmod(arguments),
         "clean-zygote-next-mount" => crate::zygote_next::handle_ctl(arguments),
         "isolate-zygote-next" => crate::zygote_next::handle_isolate_ctl(arguments),

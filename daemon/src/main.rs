@@ -38,6 +38,7 @@ mod kernel_bpf;
 mod kernel_connector;
 mod kernel_fanotify;
 mod kernel_tracefs;
+mod late_load;
 mod log;
 mod machikado;
 mod maps;
@@ -97,6 +98,10 @@ fn main() {
     };
 
     let module_dir = ctl::module_dir(&matches).unwrap_or_else(ctl::module_dir_of_self);
+    let ready = late_load::take_startup_channel().unwrap_or_else(|error| {
+        crate::log::loge!("late-load startup channel: {error}");
+        std::process::exit(1);
+    });
 
     let verified = match machikado::verify_module_open(&module_dir) {
         Ok(verified) => verified,
@@ -123,5 +128,7 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    crate::daemon::Daemon::new(module_dir, handoff.as_deref(), verified).run();
+    let mut daemon = crate::daemon::Daemon::new(module_dir, handoff.as_deref(), verified);
+    late_load::notify_ready(&daemon, ready);
+    daemon.run();
 }

@@ -71,7 +71,8 @@ pub fn spawn_detached(executable: &Path, argument: &Path, state: Option<&[u8]>) 
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .env_remove(handoff::ENV);
+        .env_remove(handoff::ENV)
+        .env_remove(crate::late_load::STARTUP_ENV);
     unsafe {
         command.pre_exec(|| unistd::setsid().map(|_| ()).map_err(io::Error::from));
     }
@@ -103,12 +104,32 @@ pub fn spawn_detached_args(executable: &Path, args: &[&str]) -> io::Result<Pid> 
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .env_remove(handoff::ENV);
+        .env_remove(handoff::ENV)
+        .env_remove(crate::late_load::STARTUP_ENV);
     unsafe {
         command.pre_exec(|| unistd::setsid().map(|_| ()).map_err(io::Error::from));
     }
     let child = command.spawn()?;
     Ok(child.id() as Pid)
+}
+
+pub fn spawn_with_startup_channel(
+    executable: &Path,
+    module: &Path,
+    channel: std::os::unix::net::UnixStream,
+) -> io::Result<Pid> {
+    let mut command = Command::new(executable);
+    command
+        .arg(module)
+        .stdin(Stdio::from(OwnedFd::from(channel)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove(handoff::ENV)
+        .env(crate::late_load::STARTUP_ENV, "1");
+    unsafe {
+        command.pre_exec(|| unistd::setsid().map(|_| ()).map_err(io::Error::from));
+    }
+    Ok(command.spawn()?.id() as Pid)
 }
 
 pub fn exit_now(code: i32) -> ! {

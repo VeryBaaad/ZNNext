@@ -138,4 +138,10 @@ apply_zygisk_execmem() {
 
 apply_zygisk_execmem
 
-./bin/znnd "$MODDIR" &
+if [ "$ZNN_BOOT_STAGE" = late-load ]; then
+  "$MODDIR/bin/znnd" --ctl late-load
+  exit $?
+fi
+
+umask 077
+"$MODDIR/bin/znnd" "$MODDIR" &

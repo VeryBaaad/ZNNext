@@ -2,8 +2,5 @@
 
 MODDIR=${0%/*}
 
-cd "$MODDIR" || exit 1
-
-mkdir -p /data/adb/zygisknextsu
-
-./bin/znnd "$MODDIR" &
+ZNN_BOOT_STAGE=late-load
+. "$MODDIR/post-fs-data.sh"

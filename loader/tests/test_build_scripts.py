@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -1410,6 +1411,42 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
             "allow domain domain memfd_file { getattr map read write execute }",
             rules,
         )
+
+    def test_late_load_reuses_post_fs_data_for_zygisk_policy(self):
+        late_load = (ROOT / "module" / "src" / "late-load.sh").read_text(
+            encoding="utf-8"
+        )
+        post_fs = (ROOT / "module" / "src" / "post-fs-data.sh").read_text(
+            encoding="utf-8"
+        )
+        soft_reboot = (ROOT / "module" / "src" / "emulated-soft-reboot.sh").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('. "$MODDIR/post-fs-data.sh"', late_load)
+        self.assertNotIn("./bin/znnd", late_load)
+        self.assertIn("apply_zygisk_execmem", post_fs)
+        self.assertIn('setsid "$MODDIR/bin/znnd" "$MODDIR"', post_fs)
+        self.assertIn('"$MODDIR/bin/znnd" --ctl exit', soft_reboot)
+
+    def test_late_load_completes_recovery_in_the_blocking_stage(self):
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td)
+            state = directory / "state"
+            state.mkdir()
+            for name in ("late-load.sh", "post-fs-data.sh"):
+                (directory / name).write_text(
+                    (ROOT / "module/src" / name).read_text()
+                    .replace("/data/adb/zygisknextsu", str(state))
+                )
+            binary = directory / "bin/znnd"
+            binary.parent.mkdir()
+            binary.write_text(
+                '#!/bin/sh\n[ "$1" = --ctl ] && [ "$2" = late-load ] || exit 8\nexit 7\n'
+            )
+            binary.chmod(0o755)
+            result = subprocess.run(["sh", str(directory / "late-load.sh")])
+            self.assertEqual(result.returncode, 7)
 
     def test_zygisk_component_build_and_libcxx_flag(self):
         znn = load_module("znn_root_zygisk_component_test", ROOT / "build.py")
