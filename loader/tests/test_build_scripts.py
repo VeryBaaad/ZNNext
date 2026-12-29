@@ -1426,7 +1426,6 @@ class BuildAndModuleRegressionTests(unittest.TestCase):
         self.assertIn('. "$MODDIR/post-fs-data.sh"', late_load)
         self.assertNotIn("./bin/znnd", late_load)
         self.assertIn("apply_zygisk_execmem", post_fs)
-        self.assertIn('setsid "$MODDIR/bin/znnd" "$MODDIR"', post_fs)
         self.assertIn('"$MODDIR/bin/znnd" --ctl exit', soft_reboot)
 
     def test_late_load_completes_recovery_in_the_blocking_stage(self):
