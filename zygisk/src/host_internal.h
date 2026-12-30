@@ -22,10 +22,7 @@
 
 #include <jni.h>
 #include <stdint.h>
-#include <sys/stat.h>
 #include <sys/types.h>
-
-#include <vector>
 
 #include "api_abi.hpp"
 
@@ -50,14 +47,6 @@ struct ModuleRecord {
   bool force_unmount = false;
 };
 
-struct CompanionFd {
-  int fd = -1;
-  dev_t device = 0;
-  ino_t inode = 0;
-  mode_t mode = 0;
-  uint32_t module_index = 0;
-};
-
 struct HostState {
   HostDeps deps{};
   ModuleRecord modules[kMaxModules]{};
@@ -72,12 +61,11 @@ struct HostState {
   uint32_t state_flags = 0;
   int exempt_fds[256]{};
   size_t exempt_count = 0;
-  std::vector<CompanionFd> companion_fds;
 };
 
 void clear_exempt_fds();
-void record_companion_fd(int fd, uint32_t module_index);
-void close_leaked_companion_fds();
+int track_module_fd(int fd, uint32_t module_index);
+void close_leaked_module_fds();
 
 HostState& state();
 

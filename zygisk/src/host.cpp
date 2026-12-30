@@ -24,13 +24,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
-#include <vector>
 
 #include "host_internal.h"
 
@@ -335,58 +334,45 @@ AppArgsV1 to_v1(const AppArgsV5& args) {
 }
 
 void apply_exempt_fds(JNIEnv* env, AppArgsV5* args) {
-  if (!env || !args) {
-    clear_exempt_fds();
+  if (g_state.exempt_count == 0 || !env || !args || !args->fds_to_ignore ||
+      env->ExceptionCheck())
     return;
-  }
-  jintArray existing = args->fds_to_ignore ? *args->fds_to_ignore : nullptr;
-  jsize existing_length = 0;
-  std::vector<jint> existing_values;
-  if (existing) {
-    existing_length = env->GetArrayLength(existing);
-    if (env->ExceptionCheck() || existing_length > 65536) {
-      env->ExceptionClear();
-      existing_length = 0;
-    } else {
-      existing_values.resize(static_cast<size_t>(existing_length));
-      env->GetIntArrayRegion(existing, 0, existing_length,
-                             existing_values.data());
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        existing_length = 0;
-        existing_values.clear();
-      }
-    }
-  }
-  if (g_state.exempt_count == 0) return;
-  if (!args->fds_to_ignore) {
-    clear_exempt_fds();
-    return;
-  }
-  const jsize frame_count = static_cast<jsize>(g_state.exempt_count);
-  if (existing_length + frame_count > 65536) {
-    clear_exempt_fds();
-    return;
-  }
-  jintArray merged = env->NewIntArray(existing_length + frame_count);
-  if (!merged) {
+
+  constexpr jsize kMaxFds = 65536;
+  const auto added = static_cast<jsize>(g_state.exempt_count);
+  const jintArray existing = *args->fds_to_ignore;
+  const jsize length = existing ? env->GetArrayLength(existing) : 0;
+  if (env->ExceptionCheck()) {
     env->ExceptionClear();
-    clear_exempt_fds();
     return;
   }
-  if (existing_length > 0) {
-    env->SetIntArrayRegion(merged, 0, existing_length, existing_values.data());
+  if (length < 0 || length > kMaxFds - added) return;
+
+  jintArray merged = env->NewIntArray(length + added);
+  if (!merged) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return;
+  }
+
+  // Only publish the replacement once the entire original list is preserved.
+  constexpr jsize kChunk = 128;
+  jint buffer[kChunk];
+  for (jsize offset = 0; offset < length; offset += kChunk) {
+    const jsize count = std::min(kChunk, length - offset);
+    env->GetIntArrayRegion(existing, offset, count, buffer);
+    if (env->ExceptionCheck()) break;
+    env->SetIntArrayRegion(merged, offset, count, buffer);
+    if (env->ExceptionCheck()) break;
   }
   if (!env->ExceptionCheck()) {
-    env->SetIntArrayRegion(merged, existing_length, frame_count,
-                           g_state.exempt_fds);
+    env->SetIntArrayRegion(merged, length, added, g_state.exempt_fds);
   }
   if (env->ExceptionCheck()) {
     env->ExceptionClear();
-  } else {
-    *args->fds_to_ignore = merged;
+    env->DeleteLocalRef(merged);
+    return;
   }
-  clear_exempt_fds();
+  *args->fds_to_ignore = merged;
 }
 
 }  // namespace
@@ -402,39 +388,6 @@ thread_local bool t_fd_exemption_available = false;
 HostState& state() { return g_state; }
 
 void clear_exempt_fds() { g_state.exempt_count = 0; }
-
-void record_companion_fd(int fd, uint32_t module_index) {
-  struct stat status{};
-  if (fd < 0 || fstat(fd, &status) != 0) return;
-  g_state.companion_fds.push_back(CompanionFd{
-      fd, static_cast<dev_t>(status.st_dev), static_cast<ino_t>(status.st_ino),
-      static_cast<mode_t>(status.st_mode), module_index});
-}
-
-void close_leaked_companion_fds() {
-  for (const CompanionFd& recorded : g_state.companion_fds) {
-    bool exempt = false;
-    for (size_t index = 0; index < g_state.exempt_count; ++index) {
-      if (g_state.exempt_fds[index] == recorded.fd) {
-        exempt = true;
-        break;
-      }
-    }
-    if (exempt) continue;
-
-    struct stat status{};
-    if (fstat(recorded.fd, &status) != 0 || status.st_dev != recorded.device ||
-        status.st_ino != recorded.inode || status.st_mode != recorded.mode) {
-      continue;
-    }
-    __android_log_print(
-        ANDROID_LOG_WARN, "ZNNextZygisk",
-        "module %u left connectCompanion fd %d open; closing it",
-        recorded.module_index, recorded.fd);
-    close(recorded.fd);
-  }
-  g_state.companion_fds.clear();
-}
 
 AppArgsV5 AppFrame::make_v5() {
   AppArgsV5 args{};
@@ -641,14 +594,13 @@ void dispatch_pre_app(JNIEnv* env, AppArgsV5* args,
     }
   }
   t_pre_app_args = nullptr;
-  close_leaked_companion_fds();
+  close_leaked_module_fds();
   if ((g_state.hide_zygisk_mounts || force_unmount_requested()) &&
       g_state.deps.hide_denied_mounts) {
     g_state.deps.hide_denied_mounts(g_state.deps.context);
   }
-  if (fd_exemption_available) {
-    apply_exempt_fds(env, args);
-  }
+  if (fd_exemption_available) apply_exempt_fds(env, args);
+  clear_exempt_fds();
   t_fd_exemption_available = false;
 }
 
@@ -670,7 +622,7 @@ void dispatch_post_app(JNIEnv* env, const AppArgsV5* args) {
     }
   }
   clear_exempt_fds();
-  close_leaked_companion_fds();
+  close_leaked_module_fds();
   const bool is_child_zygote =
       args->is_child_zygote && *args->is_child_zygote != JNI_FALSE;
   if (is_child_zygote) {
@@ -714,7 +666,7 @@ void dispatch_pre_server(JNIEnv* env, ServerArgs* args) {
     if (!module.valid || !module.abi.preServerSpecialize) continue;
     module.abi.preServerSpecialize(module.impl, args);
   }
-  close_leaked_companion_fds();
+  close_leaked_module_fds();
   if ((g_state.hide_zygisk_mounts || force_unmount_requested()) &&
       g_state.deps.hide_denied_mounts) {
     g_state.deps.hide_denied_mounts(g_state.deps.context);
@@ -733,6 +685,7 @@ void dispatch_post_server(JNIEnv* env, const ServerArgs* args) {
     }
   }
   clear_exempt_fds();
+  close_leaked_module_fds();
   g_state.specialization_complete = true;
   const bool cleanup_ok = finish_specialization(env);
   maybeReleaseEngines();

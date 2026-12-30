@@ -20,6 +20,7 @@ endif()
 add_library(zygisk SHARED
   host.cpp
   api.cpp
+  module_fds.cpp
   jni.cpp
   cxx_cleanup.cpp
 )

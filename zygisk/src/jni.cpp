@@ -330,10 +330,15 @@ pid_t raw_fork() {
 }
 
 void purge_native_memory_before_fork() {
+#ifdef M_PURGE
   using MalloptFn = int (*)(int, int);
   auto mallopt_fn = reinterpret_cast<MalloptFn>(dlsym(RTLD_DEFAULT, "mallopt"));
   if (!mallopt_fn) return;
-  if (mallopt_fn(M_PURGE_ALL, 0) != 1) (void)mallopt_fn(M_PURGE, 0);
+#ifdef M_PURGE_ALL
+  if (mallopt_fn(M_PURGE_ALL, 0) == 1) return;
+#endif
+  (void)mallopt_fn(M_PURGE, 0);
+#endif
 }
 
 template <typename Call>

@@ -79,8 +79,7 @@ int connect_companion(void* impl) {
   if (host.specialization_complete) return -1;
   if (!record || !host.deps.connect_companion) return -1;
   const int fd = host.deps.connect_companion(host.deps.context, record->index);
-  if (fd >= 0) record_companion_fd(fd, record->index);
-  return fd;
+  return track_module_fd(fd, record->index);
 }
 
 int get_module_dir(void* impl) {
@@ -88,7 +87,8 @@ int get_module_dir(void* impl) {
   HostState& host = state();
   if (host.specialization_complete) return -1;
   if (!record || !host.deps.get_module_dir) return -1;
-  return host.deps.get_module_dir(host.deps.context, record->index);
+  const int fd = host.deps.get_module_dir(host.deps.context, record->index);
+  return track_module_fd(fd, record->index);
 }
 
 void set_option(void* impl, ::zygisk::Option option) {
@@ -105,15 +105,15 @@ uint32_t get_flags(void*) { return state().state_flags; }
 
 bool exempt_fd(int fd) {
   if (state().specialization_complete) return true;
-  if (!t_fd_exemption_available) return true;
   if (!t_pre_app_args) return true;
-  if (!t_pre_app_args->fds_to_ignore || fd < 0) return false;
-  HostState& host = state();
-  if (host.exempt_count >= sizeof(host.exempt_fds) / sizeof(host.exempt_fds[0]))
+  if (fd < 0 || (t_fd_exemption_available && !t_pre_app_args->fds_to_ignore))
     return false;
+  HostState& host = state();
   for (size_t i = 0; i < host.exempt_count; ++i) {
     if (host.exempt_fds[i] == fd) return true;
   }
+  if (host.exempt_count >= sizeof(host.exempt_fds) / sizeof(host.exempt_fds[0]))
+    return false;
   host.exempt_fds[host.exempt_count++] = fd;
   return true;
 }
